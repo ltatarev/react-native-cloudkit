@@ -1,5 +1,16 @@
 # Changelog
 
+## [1.2.0-beta.0](https://github.com/ltatarev/react-native-cloudkit/compare/1.1.1...1.2.0-beta.0) (2026-12-17)
+
+### Features
+
+* let drainInbox read one zone, or zones by name prefix ([f924073](https://github.com/ltatarev/react-native-cloudkit/commit/f9240732ff9e6955f486f02ba1a284b22c8cf108))
+* resume an interrupted refetchZone and deliver pages as they arrive ([387c6f7](https://github.com/ltatarev/react-native-cloudkit/commit/387c6f7699541e77beec59fcea11713d6e4697c7))
+
+### Bug Fixes
+
+* keep newer edits when an older send fails ([9c065f0](https://github.com/ltatarev/react-native-cloudkit/commit/9c065f040bdb0113b9e2649dc72ba5ca28ff6e3a))
+
 ## [1.1.1](https://github.com/ltatarev/react-native-cloudkit/compare/1.1.0...1.1.1) (2026-12-17)
 
 ### Bug Fixes
