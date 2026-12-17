@@ -92,7 +92,11 @@ export function getAccountStatus(): Promise<AccountStatus> {
   return call(() => native().getAccountStatus());
 }
 
-/** The user record name. Stable per container and Apple ID. */
+/**
+ * The user record name. Stable per container and Apple ID. When iCloud cannot
+ * answer (offline, busy), this is the last one the device saw. `null` when
+ * signed out, or when no ID is known yet.
+ */
 export async function getCurrentUserId(): Promise<string | null> {
   return (await call(() => native().getCurrentUserId())) ?? null;
 }

@@ -65,11 +65,47 @@ final class CloudKitRuntime: @unchecked Sendable {
 
   func cachedUserId() async -> String? {
     if let id = locked({ userId }) { return id }
-    guard let container = locked({ _container }), let id = try? await container.userRecordID().recordName else {
+    return await lookUpUserId()
+  }
+
+  /// The store's meta key for the last user ID the account answered.
+  private static let userIdMetaKey = "userId"
+
+  /// Asks iCloud who is signed in. Offline or busy is not "signed out", so
+  /// those answer the ID this store last saw. `notAuthenticated` is: the store
+  /// may still hold the old ID, because the engine reports a sign-out later.
+  private func lookUpUserId() async -> String? {
+    let (container, store) = locked { (_container, _store) }
+    guard let container, let store else { return nil }
+    do {
+      let id = try await container.userRecordID().recordName
+      /* The account changed during the lookup: this ID is the old one. */
+      guard await rememberUserId(id, in: store) else { return await lastKnownUserId() }
+      return id
+    } catch let error as CKError where error.code == .notAuthenticated {
       return nil
+    } catch {
+      return await lastKnownUserId()
     }
-    locked { userId = id }
-    return id
+  }
+
+  /// Keeps the ID in memory and in `store`. Returns `false`, and keeps
+  /// nothing, when an account change has replaced that store.
+  @discardableResult
+  private func rememberUserId(_ id: String, in store: Store) async -> Bool {
+    let current = locked { () -> Bool in
+      guard _store === store else { return false }
+      userId = id
+      return true
+    }
+    if current { try? await store.setMeta(Self.userIdMetaKey, id) }
+    return current
+  }
+
+  private func lastKnownUserId() async -> String? {
+    if let id = locked({ userId }) { return id }
+    guard let store = locked({ _store }) else { return nil }
+    return (try? await store.meta(Self.userIdMetaKey)) ?? nil
   }
 
   /// Waits until `configure` has run, or `seconds` pass. The account calls
@@ -129,6 +165,7 @@ final class CloudKitRuntime: @unchecked Sendable {
       _store = store
     }
     try await startEngines()
+    await requeueOutbox()
     releaseWaiters()
 
     await MainActor.run { UIApplication.shared.registerForRemoteNotifications() }
@@ -153,6 +190,30 @@ final class CloudKitRuntime: @unchecked Sendable {
       _private = privateHost
       _shared = sharedHost
     }
+  }
+
+  /// Queues every outbox row with its engine again. A row whose pending
+  /// change never reached the engine's saved state (the app was suspended or
+  /// killed first, or a send failed with an error that is not retried) would
+  /// otherwise wait until the app saved that record again. A purged zone's
+  /// rows stay put: nothing is uploaded there until `ensureZone`. The app can
+  /// replace a row while this runs. `nextRecordZoneChangeBatch` sends what the
+  /// outbox holds by then, so a stale key here does no harm.
+  private func requeueOutbox() async {
+    guard let store = locked({ _store }), let rows = try? await store.allOutbox(), !rows.isEmpty else { return }
+    var live: [OutboxRow] = []
+    for row in rows {
+      let purged = (try? await store.isDoNotSync(row.key.zoneKey)) ?? false
+      if !purged { live.append(row) }
+    }
+    for scope in [Scope.private, .shared] {
+      let keys = live.filter { $0.key.scope == scope }
+      let saves = keys.filter { $0.op == .save }.map(\.key)
+      let deletes = keys.filter { $0.op == .delete }.map(\.key)
+      if !saves.isEmpty { try? host(scope).queueSave(saves) }
+      if !deletes.isEmpty { try? host(scope).queueDelete(deletes) }
+    }
+    log.info("Queued \(live.count, privacy: .public) outbox rows again")
   }
 
   func persistLastSynced() async {
@@ -182,22 +243,13 @@ final class CloudKitRuntime: @unchecked Sendable {
 
   func currentUserId() async -> String? {
     await awaitConfigured()
-    guard let container = locked({ _container }) else { return nil }
-    guard let id = try? await container.userRecordID().recordName else { return nil }
-    locked { userId = id }
-    return id
+    return await lookUpUserId()
   }
 
   /// Edits made while signed out stay in the outbox and go to the account.
   func accountSignedIn(userId: String) async {
-    locked { self.userId = userId }
-    if let store = locked({ _store }), let rows = try? await store.allOutbox() {
-      for scope in [Scope.private, .shared] {
-        let keys = rows.filter { $0.key.scope == scope }
-        try? host(scope).queueSave(keys.filter { $0.op == .save }.map(\.key))
-        try? host(scope).queueDelete(keys.filter { $0.op == .delete }.map(\.key))
-      }
-    }
+    if let store = locked({ _store }) { await rememberUserId(userId, in: store) }
+    await requeueOutbox()
     status.clearWaiting()
     events.emit("accountChanged", JSONCoding.encode(["kind": JSONValue.string("signIn"), "userId": .string(userId)]))
   }
@@ -210,7 +262,7 @@ final class CloudKitRuntime: @unchecked Sendable {
 
   func accountSwitched(userId: String) async {
     await resetStore()
-    locked { self.userId = userId }
+    if let store = locked({ _store }) { await rememberUserId(userId, in: store) }
     events.emit(
       "accountChanged", JSONCoding.encode(["kind": JSONValue.string("switchAccounts"), "userId": .string(userId)]))
   }
@@ -225,7 +277,10 @@ final class CloudKitRuntime: @unchecked Sendable {
     do {
       let fresh = try Store(url: Store.url(for: container.containerIdentifier ?? "default"))
       try await fresh.setRecordTypes(types)
-      locked { _store = fresh }
+      locked {
+        _store = fresh
+        userId = nil
+      }
       try await startEngines()
     } catch {
       log.error("Could not reopen the store after an account change")

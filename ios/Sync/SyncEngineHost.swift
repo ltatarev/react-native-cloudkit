@@ -87,26 +87,56 @@ final class SyncEngineHost: CKSyncEngineDelegate, @unchecked Sendable {
     guard !pending.isEmpty else { return nil }
     let store = self.store
     let scope = self.scope
-    let types = (try? await store.recordTypes()) ?? [:]
-    var missing: [CKSyncEngine.PendingRecordZoneChange] = []
+    guard let types = try? await store.recordTypes() else { return nil }
+    /* The outbox decides what is sent. The engine's list can be behind it: a
+       change queued from an older read of the outbox can replace a newer one. */
+    var stale: [CKSyncEngine.PendingRecordZoneChange] = []
+    var corrected: [CKSyncEngine.PendingRecordZoneChange] = []
+    var batch: [CKSyncEngine.PendingRecordZoneChange] = []
+    var seen: Set<CKSyncEngine.PendingRecordZoneChange> = []
     var records: [CKRecord.ID: CKRecord] = [:]
     for change in pending {
-      guard case .saveRecord(let recordID) = change else { continue }
+      let recordID: CKRecord.ID
+      switch change {
+      case .saveRecord(let id), .deleteRecord(let id): recordID = id
+      @unknown default: continue
+      }
       let key = RecordCodec.key(for: recordID, scope: scope)
-      guard let row = try? await store.outbox(key), row.op == .save, let config = types[row.recordType] else {
-        missing.append(change)
+      let row: OutboxRow?
+      do {
+        row = try await store.outbox(key)
+      } catch {
+        /* The store could not answer. The change stays pending. */
         continue
       }
-      let systemFields = try? await store.known(key)?.systemFields
-      records[recordID] = RecordCodec.build(row, systemFields: systemFields, config: config)
+      /* A change with no outbox row has nothing to send. */
+      guard let row else {
+        stale.append(change)
+        continue
+      }
+      let wanted: CKSyncEngine.PendingRecordZoneChange
+      switch row.op {
+      case .save:
+        guard let config = types[row.recordType] else {
+          stale.append(change)
+          continue
+        }
+        let systemFields = try? await store.known(key)?.systemFields
+        records[recordID] = RecordCodec.build(row, systemFields: systemFields, config: config)
+        wanted = .saveRecord(recordID)
+      case .delete:
+        wanted = .deleteRecord(recordID)
+      }
+      if wanted != change {
+        stale.append(change)
+        corrected.append(wanted)
+      }
+      if seen.insert(wanted).inserted { batch.append(wanted) }
     }
-    /* A save with no outbox row has nothing to send. */
-    if !missing.isEmpty {
-      syncEngine.state.remove(pendingRecordZoneChanges: missing)
-    }
-    let remaining = pending.filter { !missing.contains($0) }
-    guard !remaining.isEmpty else { return nil }
-    return await CKSyncEngine.RecordZoneChangeBatch(pendingChanges: remaining) { records[$0] }
+    if !stale.isEmpty { syncEngine.state.remove(pendingRecordZoneChanges: stale) }
+    if !corrected.isEmpty { syncEngine.state.add(pendingRecordZoneChanges: corrected) }
+    guard !batch.isEmpty else { return nil }
+    return await CKSyncEngine.RecordZoneChangeBatch(pendingChanges: batch) { [records] in records[$0] }
   }
 
   // MARK: account
@@ -211,11 +241,8 @@ final class SyncEngineHost: CKSyncEngineDelegate, @unchecked Sendable {
           policy: config.policy)
         fields = result.fields
         times = result.times
-        if result.winner == .server {
-          try await store.clearOutbox(key)
-        } else {
-          try await store.enqueue(OutboxRow(key: key, recordType: record.recordType, fields: fields, times: times, op: .save))
-        }
+        let merged = OutboxRow(key: key, recordType: record.recordType, fields: fields, times: times, op: .save)
+        try await store.replaceOutbox(pending, with: result.winner == .server ? nil : merged)
       }
       try await store.setKnown(
         key,
@@ -235,6 +262,7 @@ final class SyncEngineHost: CKSyncEngineDelegate, @unchecked Sendable {
     let types = try await store.recordTypes()
     let userId = await runtime.cachedUserId()
     var wroteInbox = false
+    var requeue: [RecordKey] = []
 
     for record in sent.savedRecords {
       let key = RecordCodec.key(for: record.recordID, scope: scope)
@@ -243,21 +271,31 @@ final class SyncEngineHost: CKSyncEngineDelegate, @unchecked Sendable {
       let (fields, times) = config.map { FieldCodec.read(record, config: $0) } ?? (row?.fields ?? [:], row?.times ?? [:])
       try await store.setKnown(
         key, KnownRecord(recordType: record.recordType, systemFields: RecordCodec.archive(record), fields: fields, times: times))
-      /* Clear the row only if no newer save replaced it while this one flew. */
-      if let row, row.fields == fields {
-        try await store.clearOutbox(key)
+      /* Clear the row only if no newer save replaced it while this one flew.
+         A newer one is queued again: the engine dropped this record's pending
+         change when the older save succeeded. Equal times mean the same save,
+         so a value that iCloud returns in another form is not sent forever. */
+      if let row, row.op == .save {
+        let delivered =
+          row.times == times
+          || config.map { FieldCodec.holds(fields, row.fields, config: $0) } ?? (row.fields == fields)
+        var cleared = false
+        if delivered { cleared = try await store.replaceOutbox(row, with: nil) }
+        if !cleared { requeue.append(key) }
       }
     }
 
     for recordID in sent.deletedRecordIDs {
       let key = RecordCodec.key(for: recordID, scope: scope)
       try await store.clearKnown(key)
-      if let row = try await store.outbox(key), row.op == .delete {
-        try await store.clearOutbox(key)
+      if let row = try await store.outbox(key) {
+        /* A save made while the delete flew is sent as a new record. */
+        var cleared = false
+        if row.op == .delete { cleared = try await store.replaceOutbox(row, with: nil) }
+        if !cleared { requeue.append(key) }
       }
     }
 
-    var requeue: [RecordKey] = []
     for failure in sent.failedRecordSaves {
       let record = failure.record
       let key = RecordCodec.key(for: record.recordID, scope: scope)
@@ -273,13 +311,10 @@ final class SyncEngineHost: CKSyncEngineDelegate, @unchecked Sendable {
         try await store.setKnown(
           key,
           KnownRecord(recordType: record.recordType, systemFields: RecordCodec.archive(server), fields: serverFields, times: serverTimes))
-        if result.winner == .server {
-          try await store.clearOutbox(key)
-        } else {
-          try await store.enqueue(
-            OutboxRow(key: key, recordType: record.recordType, fields: result.fields, times: result.times, op: .save))
-          requeue.append(key)
-        }
+        let merged = OutboxRow(
+          key: key, recordType: record.recordType, fields: result.fields, times: result.times, op: .save)
+        let replaced = try await store.replaceOutbox(row, with: result.winner == .server ? nil : merged)
+        if !replaced || result.winner != .server { requeue.append(key) }
         /* The app holds the client values. Tell it what the record is now. */
         if result.winner != .client {
           try await store.appendInbox(
@@ -315,6 +350,9 @@ final class SyncEngineHost: CKSyncEngineDelegate, @unchecked Sendable {
       case .batchRequestFailed:
         requeue.append(key)
       default:
+        /* A record error that is not retried here stays in the outbox. The
+           next launch queues it again (`requeueOutbox`), so it is retried
+           once a launch, not lost and not in a tight loop. */
         report(failure.error)
         if ErrorMap.waiting(for: failure.error) != nil { requeue.append(key) }
       }

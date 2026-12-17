@@ -174,7 +174,9 @@ Drain once at launch too: a push can fetch while JS is not running.
 
 Event kinds: `upsert` (with `createdBy`, `modifiedBy`, `createdAt`,
 `modifiedAt`), `delete`, `zoneDeleted`, `conflictResolved`, and
-`writeFailed` (for example a read-only participant's write).
+`writeFailed` (for example a read-only participant's write). A refused write
+stays in the outbox and is tried again at each launch, so `writeFailed` can
+come more than once for one record.
 
 ### Conflicts
 
@@ -288,7 +290,7 @@ from `@ltatarev/react-native-cloudkit/react`.
 | `configure(options)` | `Promise<void>` | Set the container and the record types. Call it once, first. |
 | `isAvailable()` | `boolean` | `true` on iOS 17 or later. |
 | `getAccountStatus()` | `Promise<AccountStatus>` | The iCloud account state. |
-| `getCurrentUserId()` | `Promise<string \| null>` | The user record name of the signed-in account. |
+| `getCurrentUserId()` | `Promise<string \| null>` | The user record name of the signed-in account. When iCloud cannot answer (offline, busy), the last one this device saw. `null` when signed out, or when no ID is known yet. |
 | `ensureZone(zone)` | `Promise<void>` | Create a private zone, or turn on a purged zone again. |
 | `deleteZone(zone)` | `Promise<void>` | Delete a zone and its records. |
 | `listZones(scope)` | `Promise<ZoneInfo[]>` | The known zones of one database. |

@@ -27,7 +27,7 @@ enum OutboxOp: String, Sendable {
   case save, delete
 }
 
-struct OutboxRow: Sendable {
+struct OutboxRow: Equatable, Sendable {
   var key: RecordKey
   var recordType: String
   var fields: Fields
@@ -310,6 +310,16 @@ actor Store {
   func clearOutbox(_ key: RecordKey) throws {
     try run(
       "DELETE FROM outbox WHERE scope = ? AND zone_owner = ? AND zone = ? AND record_name = ?", keyValues(key))
+  }
+
+  /// Replaces a row that was read before, or clears it when `new` is `nil`.
+  /// Does nothing and returns `false` when the app changed the row since, so
+  /// a newer edit is never lost to an older answer.
+  @discardableResult
+  func replaceOutbox(_ old: OutboxRow, with new: OutboxRow?) throws -> Bool {
+    guard let current = try outbox(old.key), current == old else { return false }
+    if let new { try enqueue(new) } else { try clearOutbox(old.key) }
+    return true
   }
 
   // MARK: known records

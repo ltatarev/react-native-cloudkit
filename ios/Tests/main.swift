@@ -119,6 +119,42 @@ do {
   check(record["title"] == nil, "null removes a field")
 }
 
+// MARK: FieldCodec.holds
+
+do {
+  let config = RecordTypeConfig(
+    fields: ["title": .string, "rank": .int, "due": .date, "tags": .stringList])
+  let sent: Fields = [
+    "title": .string("t"), "due": .number(1_700_000_000_000.4), "tags": .array([]),
+  ]
+  let record = CKRecord(recordType: "Note")
+  FieldCodec.apply(sent, times: [:], to: record, config: config)
+  let (saved, _) = FieldCodec.read(record, config: config)
+
+  check(saved != sent, "a saved record reads back with the fields the row left out")
+  check(FieldCodec.holds(saved, sent, config: config), "a partial row is delivered")
+
+  var newer = sent
+  newer["title"] = .string("newer")
+  check(!FieldCodec.holds(saved, newer, config: config), "a changed field is not delivered")
+
+  newer = sent
+  newer["rank"] = .number(1)
+  check(!FieldCodec.holds(saved, newer, config: config), "an added field is not delivered")
+
+  newer = sent
+  newer["title"] = .null
+  check(!FieldCodec.holds(saved, newer, config: config), "a removed field is not delivered")
+
+  newer = sent
+  newer["rank"] = .null
+  check(FieldCodec.holds(saved, newer, config: config), "null matches a field the record does not have")
+
+  newer = sent
+  newer["old"] = .string("x")
+  check(FieldCodec.holds(saved, newer, config: config), "an undeclared field is not compared")
+}
+
 // MARK: Store
 
 do {
@@ -135,6 +171,19 @@ do {
   let outbox = try await store.allOutbox()
   check(outbox.count == 1, "a newer save replaces the outbox row")
   check(outbox.first?.fields["title"] == .string("b"), "the newer fields win")
+
+  let older = OutboxRow(key: key, recordType: "Note", fields: ["title": .string("a")], times: ["title": 1], op: .save)
+  let clearedNewer = try await store.replaceOutbox(older, with: nil)
+  let stillThere = try await store.outbox(key)
+  check(!clearedNewer && stillThere == outbox.first, "an older answer does not clear a newer save")
+  let deletion = OutboxRow(key: key, recordType: "Note", fields: [:], times: [:], op: .delete)
+  try await store.enqueue(deletion)
+  let overDelete = try await store.replaceOutbox(outbox[0], with: older)
+  let keptDelete = try await store.outbox(key)
+  check(!overDelete && keptDelete == deletion, "a merged save does not replace a newer delete")
+  let clearedSame = try await store.replaceOutbox(deletion, with: nil)
+  let gone = try await store.outbox(key)
+  check(clearedSame && gone == nil, "an unchanged row is cleared")
 
   try await store.appendInbox(kind: "upsert", payloadJson: "{}")
   try await store.appendInbox(kind: "delete", payloadJson: "{}")

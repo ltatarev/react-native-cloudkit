@@ -53,6 +53,19 @@ enum FieldCodec {
     record[Validation.fieldTimesKey] = JSONCoding.encode(times) as NSString
   }
 
+  /// Whether a saved record holds every field an outbox row asks for. Each
+  /// value goes through the codec first, so one the record stores another
+  /// way (an int, a date in seconds) still matches, and a field the row does
+  /// not name is not compared: `read` answers `null` for it.
+  static func holds(_ saved: Fields, _ row: Fields, config: RecordTypeConfig) -> Bool {
+    for (name, value) in row {
+      guard let type = config.fields[name] else { continue }
+      let stored = decode(encode(value, as: type), as: type)
+      if (saved[name] ?? .null) != stored { return false }
+    }
+    return true
+  }
+
   /// The declared fields of a fetched record, and its time map.
   static func read(_ record: CKRecord, config: RecordTypeConfig) -> (Fields, FieldTimes) {
     var fields = Fields()
