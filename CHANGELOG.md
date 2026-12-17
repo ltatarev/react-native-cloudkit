@@ -1,5 +1,11 @@
 # Changelog
 
+## [1.1.1](https://github.com/ltatarev/react-native-cloudkit/compare/1.1.0...1.1.1) (2026-12-17)
+
+### Bug Fixes
+
+* stop losing unsent changes and the user ID ([ca56d28](https://github.com/ltatarev/react-native-cloudkit/commit/ca56d28bc48650872cd0fdd380499e304247d508))
+
 ## [1.1.0](https://github.com/ltatarev/react-native-cloudkit/compare/1.0.0...1.1.0) (2026-11-25)
 
 ### Features
