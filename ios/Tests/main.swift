@@ -215,6 +215,8 @@ do {
   let wildcard = try await store.drainInbox(limit: 10, filter: .namePrefix("n_t"))
   let upper = try await store.drainInbox(limit: 10, filter: .namePrefix("NOT"))
   check(wildcard.isEmpty && upper.isEmpty, "a prefix is exact text")
+  check(Store.pageSize(50) == 50 && Store.pageSize(0) == 1 && Store.pageSize(-.infinity) == 1, "a limit is at least 1")
+  check(Store.pageSize(.infinity) == Int(Int32.max) && Store.pageSize(.nan) == 1, "a limit that is not finite does not trap")
   try await store.clearInbox(privateNotes)
   let leftAfterClear = try await store.drainInbox(limit: 10)
   check(leftAfterClear.map(\.payloadJson) == [otherZone, sharedNotes], "clearInbox drops only that zone's rows")

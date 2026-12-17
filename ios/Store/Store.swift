@@ -388,6 +388,12 @@ actor Store {
     [.text(zone.scope.rawValue), .text(zone.zone), .text(zone.owner)]
   }
 
+  /// A JS number as a row limit. `Int(_:)` traps on `NaN`, `Infinity` and
+  /// anything over 64 bits, so those are clamped first.
+  static func pageSize(_ limit: Double) -> Int {
+    limit.isNaN ? 1 : Int(min(max(limit, 1), Double(Int32.max)))
+  }
+
   /// The oldest rows. The limit counts only the rows the filter matches.
   func drainInbox(limit: Int, filter: InboxFilter? = nil) throws -> [InboxRow] {
     var clause = ""

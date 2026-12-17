@@ -92,6 +92,7 @@ final class SyncEngineHost: CKSyncEngineDelegate, @unchecked Sendable {
        change queued from an older read of the outbox can replace a newer one. */
     var stale: [CKSyncEngine.PendingRecordZoneChange] = []
     var corrected: [CKSyncEngine.PendingRecordZoneChange] = []
+    var withoutRow: [CKRecord.ID] = []
     var batch: [CKSyncEngine.PendingRecordZoneChange] = []
     var seen: Set<CKSyncEngine.PendingRecordZoneChange> = []
     var records: [CKRecord.ID: CKRecord] = [:]
@@ -112,6 +113,7 @@ final class SyncEngineHost: CKSyncEngineDelegate, @unchecked Sendable {
       /* A change with no outbox row has nothing to send. */
       guard let row else {
         stale.append(change)
+        withoutRow.append(recordID)
         continue
       }
       let wanted: CKSyncEngine.PendingRecordZoneChange
@@ -134,6 +136,12 @@ final class SyncEngineHost: CKSyncEngineDelegate, @unchecked Sendable {
       if seen.insert(wanted).inserted { batch.append(wanted) }
     }
     if !stale.isEmpty { syncEngine.state.remove(pendingRecordZoneChanges: stale) }
+    /* The app can write a row after the read above and queue it before the
+       removal, which then drops it. A row that exists now is queued again. */
+    for recordID in withoutRow {
+      guard let row = try? await store.outbox(RecordCodec.key(for: recordID, scope: scope)) else { continue }
+      corrected.append(row.op == .save ? .saveRecord(recordID) : .deleteRecord(recordID))
+    }
     if !corrected.isEmpty { syncEngine.state.add(pendingRecordZoneChanges: corrected) }
     guard !batch.isEmpty else { return nil }
     return await CKSyncEngine.RecordZoneChangeBatch(pendingChanges: batch) { [records] in records[$0] }
@@ -311,6 +319,12 @@ final class SyncEngineHost: CKSyncEngineDelegate, @unchecked Sendable {
         try await store.setKnown(
           key,
           KnownRecord(recordType: record.recordType, systemFields: RecordCodec.archive(server), fields: serverFields, times: serverTimes))
+        /* The app deleted the record while this save flew. The delete is
+           newer, and it has no fields to merge: it stays and is sent. */
+        if row.op == .delete {
+          requeue.append(key)
+          break
+        }
         let merged = OutboxRow(
           key: key, recordType: record.recordType, fields: result.fields, times: result.times, op: .save)
         let replaced = try await store.replaceOutbox(row, with: result.winner == .server ? nil : merged)
@@ -360,11 +374,19 @@ final class SyncEngineHost: CKSyncEngineDelegate, @unchecked Sendable {
 
     for (recordID, error) in sent.failedRecordDeletes {
       let key = RecordCodec.key(for: recordID, scope: scope)
+      let row = try await store.outbox(key)
       if error.code == .unknownItem || error.code == .zoneNotFound {
-        try await store.clearOutbox(key)
+        /* Already gone. A save made while the delete flew is sent as new. */
         try await store.clearKnown(key)
+        if let row {
+          var cleared = false
+          if row.op == .delete { cleared = try await store.replaceOutbox(row, with: nil) }
+          if !cleared { requeue.append(key) }
+        }
       } else {
         report(error)
+        let retry = error.code == .batchRequestFailed || ErrorMap.waiting(for: error) != nil
+        if retry || row?.op == .save { requeue.append(key) }
       }
     }
 
