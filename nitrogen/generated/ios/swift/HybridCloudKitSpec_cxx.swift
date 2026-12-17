@@ -320,9 +320,16 @@ open class HybridCloudKitSpec_cxx {
   }
   
   @inline(__always)
-  public final func drainInbox(limit: Double) -> bridge.Result_std__shared_ptr_Promise_std__vector_BridgeInboxEvent____ {
+  public final func drainInbox(limit: Double, zone: bridge.std__optional_BridgeZoneRef_, zoneNamePrefix: bridge.std__optional_std__string_) -> bridge.Result_std__shared_ptr_Promise_std__vector_BridgeInboxEvent____ {
     do {
-      let __result = try self.__implementation.drainInbox(limit: limit)
+      let __result = try self.__implementation.drainInbox(limit: limit, zone: zone.value, zoneNamePrefix: { () -> String? in
+        if bridge.has_value_std__optional_std__string_(zoneNamePrefix) {
+          let __unwrapped = bridge.get_std__optional_std__string_(zoneNamePrefix)
+          return String(__unwrapped)
+        } else {
+          return nil
+        }
+      }())
       let __resultCpp = { () -> bridge.std__shared_ptr_Promise_std__vector_BridgeInboxEvent___ in
         let __promise = bridge.create_std__shared_ptr_Promise_std__vector_BridgeInboxEvent___()
         let __promiseHolder = bridge.wrap_std__shared_ptr_Promise_std__vector_BridgeInboxEvent___(__promise)

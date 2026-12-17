@@ -7,6 +7,7 @@ import type {
 } from './specs/CloudKit.nitro';
 import type {
   AccountChange,
+  DrainInboxOptions,
   FieldValue,
   InboxEvent,
   Invite,
@@ -19,6 +20,7 @@ import type {
   ZoneInfo,
   ZoneRef,
 } from './types';
+import { assertValidName } from './validate';
 
 type Json = Record<string, unknown>;
 
@@ -48,6 +50,21 @@ export function toBridgeZone(zone: ZoneRef): BridgeZoneRef {
   return zone.scope === 'shared'
     ? { name: zone.name, owner: zone.owner, scope: 'shared' }
     : { name: zone.name, scope: 'private' };
+}
+
+/** The bridge arguments of `drainInbox`, after `limit`. */
+export function toBridgeZoneFilter(
+  zone: DrainInboxOptions['zone']
+): [zone: BridgeZoneRef | undefined, zoneNamePrefix: string | undefined] {
+  if (!zone) return [undefined, undefined];
+
+  if ('namePrefix' in zone) {
+    assertValidName('zone', zone.namePrefix);
+
+    return [undefined, zone.namePrefix];
+  }
+
+  return [toBridgeZone(zone), undefined];
 }
 
 /**

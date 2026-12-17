@@ -87,9 +87,12 @@ class HybridCloudKit: HybridCloudKitSpec {
 
   // MARK: reading
 
-  func drainInbox(limit: Double) throws -> Promise<[BridgeInboxEvent]> {
-    promise {
-      try await self.runtime.drain(limit: max(1, Int(limit))).map {
+  func drainInbox(
+    limit: Double, zone: BridgeZoneRef?, zoneNamePrefix: String?
+  ) throws -> Promise<[BridgeInboxEvent]> {
+    let filter = zone.map { InboxFilter.zone(zoneKey($0)) } ?? zoneNamePrefix.map { InboxFilter.namePrefix($0) }
+    return promise {
+      try await self.runtime.drain(limit: max(1, Int(limit)), filter: filter).map {
         BridgeInboxEvent(id: String($0.id), kind: $0.kind, payloadJson: $0.payloadJson)
       }
     }

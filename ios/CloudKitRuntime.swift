@@ -439,8 +439,8 @@ final class CloudKitRuntime: @unchecked Sendable {
 
   // MARK: inbox
 
-  func drain(limit: Int) async throws -> [InboxRow] {
-    try await openStore().drainInbox(limit: limit)
+  func drain(limit: Int, filter: InboxFilter?) async throws -> [InboxRow] {
+    try await openStore().drainInbox(limit: limit, filter: filter)
   }
 
   func ack(_ ids: [String]) async throws {

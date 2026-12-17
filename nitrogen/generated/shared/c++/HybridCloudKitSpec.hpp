@@ -94,7 +94,7 @@ namespace margelo::nitro::ltatarev_reactnativecloudkit {
       virtual std::shared_ptr<Promise<void>> saveRecords(const std::vector<BridgeRecordInput>& records) = 0;
       virtual std::shared_ptr<Promise<void>> deleteRecords(const std::vector<BridgeRecordRef>& refs) = 0;
       virtual std::shared_ptr<Promise<void>> syncNow() = 0;
-      virtual std::shared_ptr<Promise<std::vector<BridgeInboxEvent>>> drainInbox(double limit) = 0;
+      virtual std::shared_ptr<Promise<std::vector<BridgeInboxEvent>>> drainInbox(double limit, const std::optional<BridgeZoneRef>& zone, const std::optional<std::string>& zoneNamePrefix) = 0;
       virtual std::shared_ptr<Promise<void>> ackInbox(const std::vector<std::string>& ids) = 0;
       virtual std::shared_ptr<Promise<void>> refetchZone(const BridgeZoneRef& zone) = 0;
       virtual std::shared_ptr<Promise<BridgeShareSheetResult>> presentShareSheet(const std::string& zoneName, const std::string& title, const std::optional<std::string>& thumbnailUri, BridgeSharePermission permission, bool allowOthersToInvite) = 0;

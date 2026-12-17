@@ -185,8 +185,8 @@ namespace margelo::nitro::ltatarev_reactnativecloudkit {
       auto __value = std::move(__result.value());
       return __value;
     }
-    inline std::shared_ptr<Promise<std::vector<BridgeInboxEvent>>> drainInbox(double limit) override {
-      auto __result = _swiftPart.drainInbox(std::forward<decltype(limit)>(limit));
+    inline std::shared_ptr<Promise<std::vector<BridgeInboxEvent>>> drainInbox(double limit, const std::optional<BridgeZoneRef>& zone, const std::optional<std::string>& zoneNamePrefix) override {
+      auto __result = _swiftPart.drainInbox(std::forward<decltype(limit)>(limit), zone, zoneNamePrefix);
       if (__result.hasError()) [[unlikely]] {
         std::rethrow_exception(__result.error());
       }

@@ -10,6 +10,7 @@ import {
   parseSyncStatus,
   parseZoneInfo,
   toBridgeZone,
+  toBridgeZoneFilter,
 } from './mapping';
 import type { BridgeEventName, CloudKit } from './specs/CloudKit.nitro';
 import type {
@@ -17,6 +18,7 @@ import type {
   CloudKitEventName,
   CloudKitEvents,
   ConfigureOptions,
+  DrainInboxOptions,
   InboxEvent,
   PrivateZoneRef,
   RecordInput,
@@ -174,11 +176,17 @@ export function syncNow(): Promise<void> {
  * The oldest unacked inbound changes. Apply them to the app's own database,
  * then `ackInbox` their ids. Rows stay until they are acked, so an event
  * comes back at the next drain if the app was killed first.
+ *
+ * Pass `zone` when different parts of the app read different zones. Each one
+ * then gets its own page, and never waits behind events it does not handle.
  */
 export async function drainInbox(
-  limit: number = DEFAULT_DRAIN_LIMIT
+  options: number | DrainInboxOptions = {}
 ): Promise<InboxEvent[]> {
-  const rows = await call(() => native().drainInbox(limit));
+  const { limit = DEFAULT_DRAIN_LIMIT, zone } =
+    typeof options === 'number' ? { limit: options } : options;
+  const filter = toBridgeZoneFilter(zone);
+  const rows = await call(() => native().drainInbox(limit, ...filter));
   const events: InboxEvent[] = [];
   const unknown: string[] = [];
 

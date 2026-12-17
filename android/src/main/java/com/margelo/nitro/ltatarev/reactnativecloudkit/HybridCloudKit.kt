@@ -31,7 +31,11 @@ class HybridCloudKit : HybridCloudKitSpec() {
 
   override fun syncNow(): Promise<Unit> = Promise.resolved(Unit)
 
-  override fun drainInbox(limit: Double): Promise<Array<BridgeInboxEvent>> = Promise.resolved(arrayOf())
+  override fun drainInbox(
+    limit: Double,
+    zone: BridgeZoneRef?,
+    zoneNamePrefix: String?
+  ): Promise<Array<BridgeInboxEvent>> = Promise.resolved(arrayOf())
 
   override fun ackInbox(ids: Array<String>): Promise<Unit> = Promise.resolved(Unit)
 

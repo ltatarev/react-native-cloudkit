@@ -8,6 +8,7 @@ import {
   parseAccountChange,
   parseSyncStatus,
   toBridgeZone,
+  toBridgeZoneFilter,
 } from '../mapping';
 import { assertValidName, assertValidRecordTypes } from '../validate';
 
@@ -35,6 +36,24 @@ describe('zones', () => {
       name: 'library',
       scope: 'private',
     });
+  });
+});
+
+describe('toBridgeZoneFilter', () => {
+  it('passes no filter, a zone, or a prefix', () => {
+    expect(toBridgeZoneFilter(undefined)).toEqual([undefined, undefined]);
+    expect(toBridgeZoneFilter({ name: 'notes', scope: 'private' })).toEqual([
+      { name: 'notes', scope: 'private' },
+      undefined,
+    ]);
+    expect(toBridgeZoneFilter({ namePrefix: 'list-' })).toEqual([
+      undefined,
+      'list-',
+    ]);
+  });
+
+  it('refuses a prefix no zone name can start with', () => {
+    expect(() => toBridgeZoneFilter({ namePrefix: '' })).toThrow(CloudKitError);
   });
 });
 

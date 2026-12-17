@@ -71,7 +71,7 @@ abstract class HybridCloudKitSpec: HybridObject() {
   
   @DoNotStrip
   @Keep
-  abstract fun drainInbox(limit: Double): Promise<Array<BridgeInboxEvent>>
+  abstract fun drainInbox(limit: Double, zone: BridgeZoneRef?, zoneNamePrefix: String?): Promise<Array<BridgeInboxEvent>>
   
   @DoNotStrip
   @Keep

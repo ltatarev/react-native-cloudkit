@@ -90,6 +90,17 @@ export type InboxEvent =
       reason: 'permission' | 'other';
     };
 
+/**
+ * Which inbox events to read. Without `zone`, the events of every zone.
+ * `{ namePrefix }` reads every zone, private and shared, whose name starts
+ * with it.
+ */
+export interface DrainInboxOptions {
+  /** The most events to read. The default is 200. */
+  limit?: number;
+  zone?: ZoneRef | { namePrefix: string };
+}
+
 export type AccountChange =
   | { kind: 'signIn'; userId: string }
   | { kind: 'signOut' }

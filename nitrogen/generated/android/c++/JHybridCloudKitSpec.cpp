@@ -269,9 +269,9 @@ namespace margelo::nitro::ltatarev_reactnativecloudkit {
       return __promise;
     }();
   }
-  std::shared_ptr<Promise<std::vector<BridgeInboxEvent>>> JHybridCloudKitSpec::drainInbox(double limit) {
-    static const auto method = _javaPart->javaClassStatic()->getMethod<jni::local_ref<JPromise::javaobject>(double /* limit */)>("drainInbox");
-    auto __result = method(_javaPart, limit);
+  std::shared_ptr<Promise<std::vector<BridgeInboxEvent>>> JHybridCloudKitSpec::drainInbox(double limit, const std::optional<BridgeZoneRef>& zone, const std::optional<std::string>& zoneNamePrefix) {
+    static const auto method = _javaPart->javaClassStatic()->getMethod<jni::local_ref<JPromise::javaobject>(double /* limit */, jni::alias_ref<JBridgeZoneRef> /* zone */, jni::alias_ref<jni::JString> /* zoneNamePrefix */)>("drainInbox");
+    auto __result = method(_javaPart, limit, zone.has_value() ? JBridgeZoneRef::fromCpp(zone.value()) : nullptr, zoneNamePrefix.has_value() ? jni::make_jstring(zoneNamePrefix.value()) : nullptr);
     return [&]() {
       auto __promise = Promise<std::vector<BridgeInboxEvent>>::create();
       __result->cthis()->addOnResolvedListener([=](const jni::alias_ref<jni::JObject>& __boxedResult) {

@@ -44,6 +44,13 @@ struct KnownRecord: Sendable {
   var times: FieldTimes
 }
 
+/// Which zones' inbox rows to read: one zone, or every zone, private and
+/// shared, whose name starts with a prefix.
+enum InboxFilter: Sendable {
+  case zone(ZoneKey)
+  case namePrefix(String)
+}
+
 struct InboxRow: Sendable {
   var id: Int64
   var kind: String
@@ -369,8 +376,36 @@ actor Store {
       [.text(kind), .text(payloadJson), .int(Store.now())])
   }
 
-  func drainInbox(limit: Int) throws -> [InboxRow] {
-    try run("SELECT id, kind, payload_json FROM inbox ORDER BY id LIMIT ?", [.int(Int64(limit))]).compactMap {
+  /// Matches the inbox rows of one zone. Takes `zoneValues`.
+  private static let inboxZoneClause =
+    """
+    json_extract(payload_json, '$.zone.scope') = ?
+      AND json_extract(payload_json, '$.zone.name') = ?
+      AND COALESCE(json_extract(payload_json, '$.zone.owner'), '') = ?
+    """
+
+  private func zoneValues(_ zone: ZoneKey) -> [Value] {
+    [.text(zone.scope.rawValue), .text(zone.zone), .text(zone.owner)]
+  }
+
+  /// The oldest rows. The limit counts only the rows the filter matches.
+  func drainInbox(limit: Int, filter: InboxFilter? = nil) throws -> [InboxRow] {
+    var clause = ""
+    var values: [Value] = []
+    switch filter {
+    case .zone(let zone):
+      clause = "WHERE \(Store.inboxZoneClause)"
+      values = zoneValues(zone)
+    case .namePrefix(let prefix):
+      /* Not LIKE: a zone name can hold `_` and `%`, and case counts. */
+      clause = "WHERE substr(json_extract(payload_json, '$.zone.name'), 1, length(?)) = ?"
+      values = [.text(prefix), .text(prefix)]
+    case nil:
+      break
+    }
+    return try run(
+      "SELECT id, kind, payload_json FROM inbox \(clause) ORDER BY id LIMIT ?", values + [.int(Int64(limit))]
+    ).compactMap {
       guard let id = $0[0] as? Int64, let kind = $0[1] as? String, let payload = $0[2] as? String else { return nil }
       return InboxRow(id: id, kind: kind, payloadJson: payload)
     }
@@ -385,14 +420,7 @@ actor Store {
   /// Deletes every inbox row about one zone. `refetchZone` does this before
   /// it delivers the zone again, so no event is delivered twice.
   func clearInbox(_ zone: ZoneKey) throws {
-    try run(
-      """
-      DELETE FROM inbox
-      WHERE json_extract(payload_json, '$.zone.scope') = ?
-        AND json_extract(payload_json, '$.zone.name') = ?
-        AND COALESCE(json_extract(payload_json, '$.zone.owner'), '') = ?
-      """,
-      [.text(zone.scope.rawValue), .text(zone.zone), .text(zone.owner)])
+    try run("DELETE FROM inbox WHERE \(Store.inboxZoneClause)", zoneValues(zone))
   }
 
   // MARK: zones

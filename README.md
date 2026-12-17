@@ -172,6 +172,17 @@ addListener('inboxChanged', async () => {
 
 Drain once at launch too: a push can fetch while JS is not running.
 
+When different parts of the app handle different zones, let each one read
+only its own. Otherwise a page full of one part's events hides the other's:
+
+```ts
+await drainInbox({ zone: { scope: 'private', name: 'library' } });
+await drainInbox({ zone: { namePrefix: 'list-' }, limit: 50 });
+```
+
+A prefix matches private and shared zones. Events of a zone that nobody
+drains stay in the inbox.
+
 Event kinds: `upsert` (with `createdBy`, `modifiedBy`, `createdAt`,
 `modifiedAt`), `delete`, `zoneDeleted`, `conflictResolved`, and
 `writeFailed` (for example a read-only participant's write). A refused write
@@ -297,7 +308,7 @@ from `@ltatarev/react-native-cloudkit/react`.
 | `saveRecords(records)` | `Promise<void>` | Put changes in the outbox. |
 | `deleteRecords(refs)` | `Promise<void>` | Put deletes in the outbox. |
 | `syncNow()` | `Promise<void>` | Send and fetch now. |
-| `drainInbox(limit?)` | `Promise<InboxEvent[]>` | Read the oldest inbound changes that are not acked. |
+| `drainInbox(options?)` | `Promise<InboxEvent[]>` | Read the oldest inbound changes that are not acked. `options` is a limit (default 200), or `{ limit, zone }`, where `zone` is a zone or `{ namePrefix }`. |
 | `ackInbox(ids)` | `Promise<void>` | Remove applied events from the inbox. |
 | `refetchZone(zone)` | `Promise<void>` | Deliver every record of a zone again, as `upsert` events. Use it after the app emptied its own copy. Deletes are not delivered again. |
 | `presentShareSheet(zone, options)` | `Promise<'shared' \| 'cancelled'>` | Share a private zone. |

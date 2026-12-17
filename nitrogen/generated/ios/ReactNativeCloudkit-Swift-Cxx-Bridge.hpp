@@ -314,6 +314,21 @@ namespace margelo::nitro::ltatarev_reactnativecloudkit::bridge::swift {
     return Func_void_std__vector_BridgeInboxEvent__Wrapper(std::move(value));
   }
   
+  // pragma MARK: std::optional<BridgeZoneRef>
+  /**
+   * Specialized version of `std::optional<BridgeZoneRef>`.
+   */
+  using std__optional_BridgeZoneRef_ = std::optional<BridgeZoneRef>;
+  inline std::optional<BridgeZoneRef> create_std__optional_BridgeZoneRef_(const BridgeZoneRef& value) noexcept {
+    return std::optional<BridgeZoneRef>(value);
+  }
+  inline bool has_value_std__optional_BridgeZoneRef_(const std::optional<BridgeZoneRef>& optional) noexcept {
+    return optional.has_value();
+  }
+  inline BridgeZoneRef get_std__optional_BridgeZoneRef_(const std::optional<BridgeZoneRef>& optional) noexcept {
+    return optional.value();
+  }
+  
   // pragma MARK: std::vector<std::string>
   /**
    * Specialized version of `std::vector<std::string>`.

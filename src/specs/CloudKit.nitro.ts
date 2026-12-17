@@ -109,7 +109,12 @@ export interface CloudKit extends HybridObject<{
   syncNow(): Promise<void>;
 
   // reading
-  drainInbox(limit: number): Promise<BridgeInboxEvent[]>;
+  /** At most one of `zone` and `zoneNamePrefix` is set. */
+  drainInbox(
+    limit: number,
+    zone: BridgeZoneRef | undefined,
+    zoneNamePrefix: string | undefined
+  ): Promise<BridgeInboxEvent[]>;
   ackInbox(ids: string[]): Promise<void>;
   refetchZone(zone: BridgeZoneRef): Promise<void>;
 
