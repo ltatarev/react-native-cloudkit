@@ -35,6 +35,11 @@ and the bundle id `com.ltatarev.cloudkit-example` must have iCloud
 - [ ] Refetch: add three notes on A and wait for them on B. On B, tap
       **Refetch zone**: the log shows three `upsert` events, and the list
       still shows each note once.
+- [ ] Resume: in a zone with more than one page of notes, tap **Refetch
+      zone** and kill the app after the first `upsert` events. Open it and
+      tap **Resume refetch**: the device log (subsystem
+      `react-native-cloudkit`, category `refetch`) shows `resumed` and fewer
+      pages, and no note is missing.
 
 ## Sharing
 

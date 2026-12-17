@@ -318,9 +318,9 @@ namespace margelo::nitro::ltatarev_reactnativecloudkit {
       return __promise;
     }();
   }
-  std::shared_ptr<Promise<void>> JHybridCloudKitSpec::refetchZone(const BridgeZoneRef& zone) {
-    static const auto method = _javaPart->javaClassStatic()->getMethod<jni::local_ref<JPromise::javaobject>(jni::alias_ref<JBridgeZoneRef> /* zone */)>("refetchZone");
-    auto __result = method(_javaPart, JBridgeZoneRef::fromCpp(zone));
+  std::shared_ptr<Promise<void>> JHybridCloudKitSpec::refetchZone(const BridgeZoneRef& zone, bool resume) {
+    static const auto method = _javaPart->javaClassStatic()->getMethod<jni::local_ref<JPromise::javaobject>(jni::alias_ref<JBridgeZoneRef> /* zone */, jboolean /* resume */)>("refetchZone");
+    auto __result = method(_javaPart, JBridgeZoneRef::fromCpp(zone), resume);
     return [&]() {
       auto __promise = Promise<void>::create();
       __result->cthis()->addOnResolvedListener([=](const jni::alias_ref<jni::JObject>& /* unit */) {

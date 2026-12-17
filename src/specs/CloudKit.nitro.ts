@@ -116,7 +116,8 @@ export interface CloudKit extends HybridObject<{
     zoneNamePrefix: string | undefined
   ): Promise<BridgeInboxEvent[]>;
   ackInbox(ids: string[]): Promise<void>;
-  refetchZone(zone: BridgeZoneRef): Promise<void>;
+  /** `resume` continues from the token the last, stopped refetch saved. */
+  refetchZone(zone: BridgeZoneRef, resume: boolean): Promise<void>;
 
   // sharing
   presentShareSheet(

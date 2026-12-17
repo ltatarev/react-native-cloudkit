@@ -371,9 +371,9 @@ open class HybridCloudKitSpec_cxx {
   }
   
   @inline(__always)
-  public final func refetchZone(zone: BridgeZoneRef) -> bridge.Result_std__shared_ptr_Promise_void___ {
+  public final func refetchZone(zone: BridgeZoneRef, resume: Bool) -> bridge.Result_std__shared_ptr_Promise_void___ {
     do {
-      let __result = try self.__implementation.refetchZone(zone: zone)
+      let __result = try self.__implementation.refetchZone(zone: zone, resume: resume)
       let __resultCpp = { () -> bridge.std__shared_ptr_Promise_void__ in
         let __promise = bridge.create_std__shared_ptr_Promise_void__()
         let __promiseHolder = bridge.wrap_std__shared_ptr_Promise_void__(__promise)

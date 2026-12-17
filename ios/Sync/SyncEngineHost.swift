@@ -216,7 +216,8 @@ final class SyncEngineHost: CKSyncEngineDelegate, @unchecked Sendable {
 
   private func handleFetchedRecordZoneChanges(_ changes: CKSyncEngine.Event.FetchedRecordZoneChanges) async throws {
     let types = try await store.recordTypes()
-    var wrote = try await ingest(changes.modifications.map(\.record))
+    let userId = await runtime.cachedUserId()
+    var wrote = try await store.ingest(changes.modifications.map(\.record), scope: scope, userId: userId)
     for deletion in changes.deletions {
       guard types[deletion.recordType] != nil else { continue }
       let key = RecordCodec.key(for: deletion.recordID, scope: scope)
@@ -228,40 +229,6 @@ final class SyncEngineHost: CKSyncEngineDelegate, @unchecked Sendable {
       wrote = true
     }
     if wrote { runtime.events.emit("inboxChanged") }
-  }
-
-  /// Writes fetched records to the store and the inbox. A normal fetch and
-  /// `refetchZone` both use it. Returns whether it wrote an inbox row.
-  func ingest(_ records: [CKRecord]) async throws -> Bool {
-    let types = try await store.recordTypes()
-    let userId = await runtime.cachedUserId()
-    var wrote = false
-    for record in records {
-      /* The zone's CKShare, and any type the app did not declare, stay out. */
-      guard let config = types[record.recordType] else { continue }
-      let key = RecordCodec.key(for: record.recordID, scope: scope)
-      var (fields, times) = FieldCodec.read(record, config: config)
-      /* A local edit waits for this record: merge it now, by the policy, so
-         the app and the next send agree. */
-      if let pending = try await store.outbox(key), pending.op == .save {
-        let result = ConflictPolicy.resolve(
-          server: fields, serverTimes: times, client: pending.fields, clientTimes: pending.times,
-          policy: config.policy)
-        fields = result.fields
-        times = result.times
-        let merged = OutboxRow(key: key, recordType: record.recordType, fields: fields, times: times, op: .save)
-        try await store.replaceOutbox(pending, with: result.winner == .server ? nil : merged)
-      }
-      try await store.setKnown(
-        key,
-        KnownRecord(recordType: record.recordType, systemFields: RecordCodec.archive(record), fields: fields, times: times))
-      try await store.appendInbox(
-        kind: "upsert",
-        payloadJson: RecordCodec.upsertPayload(
-          key: key, recordType: record.recordType, fields: fields, record: record, userId: userId))
-      wrote = true
-    }
-    return wrote
   }
 
   // MARK: sent

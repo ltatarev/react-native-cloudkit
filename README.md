@@ -189,6 +189,43 @@ Event kinds: `upsert` (with `createdBy`, `modifiedBy`, `createdAt`,
 stays in the outbox and is tried again at each launch, so `writeFailed` can
 come more than once for one record.
 
+### Refetch a zone
+
+`refetchZone(zone)` delivers every record of a zone again. Use it after the
+app emptied its own copy. Records arrive in pages, with `inboxChanged` after
+each page that has records, and the promise resolves after the last one.
+
+A large zone takes many pages, and iOS can suspend or kill the app between
+them. Each page is saved together with its place in the zone, so
+`{ resume: true }` continues after the last saved page:
+
+```ts
+// 1. Empty the local copy and save refetchState = 'fresh', in one
+//    transaction. Then start at the first page.
+await refetchZone(zone);
+// 2. In the transaction that applies the first events of this refetch, save
+//    refetchState = 'resume'. Ack after it.
+// 3. When the promise resolves, clear refetchState.
+
+// At launch, or after a rejected call:
+if (refetchState) {
+  await refetchZone(zone, { resume: refetchState === 'resume' });
+}
+```
+
+- The default starts at the first page and removes the zone's inbox rows.
+  Use it each time the app empties its copy. A resume would skip the pages
+  that the app applied before that.
+- A resume keeps the inbox rows that are not acked. With nothing to
+  continue, or when iCloud no longer accepts the saved place, it starts at
+  the first page. The app then gets some records again.
+- A finished refetch, `deleteZone`, a zone deleted event and an account
+  change all remove the saved place.
+- One zone has one refetch at a time. A call with `resume` joins the one
+  that runs. A call without it waits for that one to end, then starts again.
+- Normal sync goes on during a refetch. A page that is older than a change
+  or a delete from normal sync does not undo it.
+
 ### Conflicts
 
 The policy is per record type:
@@ -310,7 +347,7 @@ from `@ltatarev/react-native-cloudkit/react`.
 | `syncNow()` | `Promise<void>` | Send and fetch now. |
 | `drainInbox(options?)` | `Promise<InboxEvent[]>` | Read the oldest inbound changes that are not acked. `options` is a limit (default 200), or `{ limit, zone }`, where `zone` is a zone or `{ namePrefix }`. |
 | `ackInbox(ids)` | `Promise<void>` | Remove applied events from the inbox. |
-| `refetchZone(zone)` | `Promise<void>` | Deliver every record of a zone again, as `upsert` events. Use it after the app emptied its own copy. Deletes are not delivered again. |
+| `refetchZone(zone, options?)` | `Promise<void>` | Deliver every record of a zone again, as `upsert` events. Use it after the app emptied its own copy. Deletes are not delivered again. `{ resume: true }` continues one that was interrupted. See [Refetch a zone](#refetch-a-zone). |
 | `presentShareSheet(zone, options)` | `Promise<'shared' \| 'cancelled'>` | Share a private zone. |
 | `presentManageSheet(zone)` | `Promise<void>` | Show `UICloudSharingController` for a shared zone. |
 | `getShare(zone)` | `Promise<ShareInfo \| null>` | The share and its participants. |
@@ -349,7 +386,7 @@ production app on TestFlight. The full checklist is in
 These are not tested on devices yet:
 
 - Sign out of iCloud and sign in again with no relaunch.
-- A kill of the app during a sync.
+- A kill of the app during a sync, or during a refetch and then a resume.
 - `purged`, after Delete Data in the iCloud storage settings.
 - `quotaExceeded`, with full iCloud storage.
 - A switch of Apple IDs on one device.
@@ -360,7 +397,7 @@ from another device arrives late. A TestFlight or App Store build gets the
 push in seconds. Test sync timing on a TestFlight build.
 
 The Swift unit tests cover the error map, the conflict merge, the field
-codec, the validation and the store. Report a problem in
+codec, the validation, the store and the refetch paging. Report a problem in
 [GitHub issues](https://github.com/ltatarev/react-native-cloudkit/issues).
 
 ## Develop
@@ -370,8 +407,8 @@ yarn typecheck && yarn lint && yarn test && yarn test:swift
 yarn example ios
 ```
 
-`yarn test:swift` compiles the pure Swift in `ios/Core` and the store for
-macOS, and runs their tests. The example app uses its own container,
+`yarn test:swift` compiles the pure Swift in `ios/Core`, the store and the
+refetch paging for macOS, and runs their tests. The example app uses its own container,
 `iCloud.com.ltatarev.cloudkit-example`, on the bundle id
 `com.ltatarev.cloudkit-example`. See [`example/README.md`](./example/README.md)
 to run it, and [`CONTRIBUTING.md`](./CONTRIBUTING.md) to send a change.

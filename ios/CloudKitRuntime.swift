@@ -13,6 +13,7 @@ final class CloudKitRuntime: @unchecked Sendable {
   let status: SyncStatusTracker
   let log = Logger(subsystem: "react-native-cloudkit", category: "runtime")
 
+  private let refetches = RefetchQueue()
   private let lock = NSLock()
   private var _container: CKContainer?
   private var _store: Store?
@@ -404,37 +405,47 @@ final class CloudKitRuntime: @unchecked Sendable {
   /// calls it after it emptied its own copy of the zone and wants it back.
   ///
   /// `CKSyncEngine` keeps one change token per zone inside its state, with no
-  /// way to reset one zone. So this fetch runs beside the engine with no
-  /// token, and its records go through the same path as a normal fetch. The
-  /// zone's old inbox rows go first. A delete is not delivered again: a
-  /// record that is gone is not in the fetch. A zone that does not exist
-  /// delivers nothing.
-  func refetchZone(_ zone: ZoneKey) async throws {
+  /// way to reset one zone. So this fetch runs beside the engine with its own
+  /// token, and its records go through the same path as a normal fetch. A
+  /// delete is not delivered again: a record that is gone is not in the
+  /// fetch. A zone that does not exist delivers nothing.
+  ///
+  /// `resume` continues after the last page that a stopped refetch saved.
+  /// Without it the zone's old inbox rows go, and the fetch starts at zero.
+  func refetchZone(_ zone: ZoneKey, resume: Bool) async throws {
+    try await refetches.run(zone, resume: resume) { [self] in
+      try await runRefetch(zone, resume: resume)
+    }
+  }
+
+  private func runRefetch(_ zone: ZoneKey, resume: Bool) async throws {
+    /* One store for the whole run. An account change closes it, so a page of
+       the old account fails here and never reaches the new store. */
     let store = try openStore()
-    let engineHost = try host(zone.scope)
     let container = try container()
     let database = zone.scope == .private ? container.privateCloudDatabase : container.sharedCloudDatabase
     let zoneID = RecordCodec.zoneID(for: zone)
-    try await store.clearInbox(zone)
-    var token: CKServerChangeToken?
-    var wrote = false
     status.begin(zone.scope)
     defer { status.end(zone.scope) }
-    do {
-      while true {
+    let refetch = ZoneRefetch(
+      store: store, zone: zone,
+      fetch: { [self] saved in
+        let token = try saved.map(RecordCodec.unarchiveToken)
         let page = try await database.recordZoneChanges(inZoneWith: zoneID, since: token)
-        let records = page.modificationResultsByID.values.compactMap { try? $0.get().record }
-        if try await engineHost.ingest(records) { wrote = true }
-        token = page.changeToken
-        if !page.moreComing { break }
-      }
+        return ZoneRefetch.Page(
+          records: page.modificationResultsByID.values.compactMap { try? $0.get().record },
+          userId: await cachedUserId(), token: try RecordCodec.archive(page.changeToken),
+          moreComing: page.moreComing)
+      },
+      onRows: { [events] in events.emit("inboxChanged") })
+    do {
+      try await refetch.run(resume: resume)
     } catch let error as CKError where error.code == .zoneNotFound {
       return
     } catch {
       if let waiting = ErrorMap.waiting(for: error) { status.wait(waiting) }
       throw error
     }
-    if wrote { events.emit("inboxChanged") }
   }
 
   // MARK: inbox

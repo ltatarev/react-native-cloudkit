@@ -201,8 +201,8 @@ namespace margelo::nitro::ltatarev_reactnativecloudkit {
       auto __value = std::move(__result.value());
       return __value;
     }
-    inline std::shared_ptr<Promise<void>> refetchZone(const BridgeZoneRef& zone) override {
-      auto __result = _swiftPart.refetchZone(std::forward<decltype(zone)>(zone));
+    inline std::shared_ptr<Promise<void>> refetchZone(const BridgeZoneRef& zone, bool resume) override {
+      auto __result = _swiftPart.refetchZone(std::forward<decltype(zone)>(zone), std::forward<decltype(resume)>(resume));
       if (__result.hasError()) [[unlikely]] {
         std::rethrow_exception(__result.error());
       }

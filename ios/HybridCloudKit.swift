@@ -102,8 +102,8 @@ class HybridCloudKit: HybridCloudKitSpec {
     promise { try await self.runtime.ack(ids) }
   }
 
-  func refetchZone(zone: BridgeZoneRef) throws -> Promise<Void> {
-    promise { try await self.runtime.refetchZone(self.zoneKey(zone)) }
+  func refetchZone(zone: BridgeZoneRef, resume: Bool) throws -> Promise<Void> {
+    promise { try await self.runtime.refetchZone(self.zoneKey(zone), resume: resume) }
   }
 
   // MARK: sharing

@@ -79,7 +79,7 @@ abstract class HybridCloudKitSpec: HybridObject() {
   
   @DoNotStrip
   @Keep
-  abstract fun refetchZone(zone: BridgeZoneRef): Promise<Unit>
+  abstract fun refetchZone(zone: BridgeZoneRef, resume: Boolean): Promise<Unit>
   
   @DoNotStrip
   @Keep

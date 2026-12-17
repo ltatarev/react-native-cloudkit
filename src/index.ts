@@ -24,6 +24,7 @@ import type {
   RecordInput,
   RecordRef,
   RecordTypeConfig,
+  RefetchZoneOptions,
   SharedZoneRef,
   ShareInfo,
   SharePermission,
@@ -217,9 +218,23 @@ export function ackInbox(ids: string[]): Promise<void> {
  * zone's old inbox rows are removed. Call it after the app emptied its own
  * copy of the zone and wants it back. Deletes are not delivered again. A
  * zone that does not exist delivers nothing.
+ *
+ * The records arrive in pages, with an `inboxChanged` event after each one.
+ * The promise resolves after the last page. If the app is killed or the call
+ * rejects first, `{ resume: true }` continues after the last saved page and
+ * keeps the inbox rows that are not acked. With nothing to continue, it
+ * starts at the first page.
+ *
+ * One zone has one refetch at a time. A call with `resume` joins the one that
+ * runs. A call without it waits for that one to end, then starts again.
  */
-export function refetchZone(zone: ZoneRef): Promise<void> {
-  return call(() => native().refetchZone(toBridgeZone(zone)));
+export function refetchZone(
+  zone: ZoneRef,
+  options: RefetchZoneOptions = {}
+): Promise<void> {
+  return call(() =>
+    native().refetchZone(toBridgeZone(zone), options.resume === true)
+  );
 }
 
 // sharing

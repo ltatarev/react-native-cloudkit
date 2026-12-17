@@ -101,6 +101,15 @@ export interface DrainInboxOptions {
   zone?: ZoneRef | { namePrefix: string };
 }
 
+export interface RefetchZoneOptions {
+  /**
+   * Continue after the last page that an interrupted refetch saved. The
+   * default is `false`: start at the first page. Resume only when the app
+   * still has, or has yet to drain, every event of the earlier pages.
+   */
+  resume?: boolean;
+}
+
 export type AccountChange =
   | { kind: 'signIn'; userId: string }
   | { kind: 'signOut' }

@@ -36,6 +36,18 @@ enum RecordCodec {
     return CKRecord(coder: coder)
   }
 
+  static func archive(_ token: CKServerChangeToken) throws -> Data {
+    try NSKeyedArchiver.archivedData(withRootObject: token, requiringSecureCoding: true)
+  }
+
+  /// A token that cannot be read is as good as an expired one.
+  static func unarchiveToken(_ data: Data) throws -> CKServerChangeToken {
+    guard let token = try? NSKeyedUnarchiver.unarchivedObject(ofClass: CKServerChangeToken.self, from: data) else {
+      throw CKError(.changeTokenExpired)
+    }
+    return token
+  }
+
   /// The record to send: the stored system fields when there are any, a new
   /// record otherwise, with the outbox fields and times on it.
   static func build(_ row: OutboxRow, systemFields: Data?, config: RecordTypeConfig) -> CKRecord {

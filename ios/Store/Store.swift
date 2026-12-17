@@ -1,3 +1,4 @@
+import CloudKit
 import Foundation
 import SQLite3
 
@@ -51,6 +52,16 @@ enum InboxFilter: Sendable {
   case namePrefix(String)
 }
 
+/// How a refetch of one zone starts.
+enum RefetchStart: Sendable {
+  /// The app emptied its copy: no saved token, and no old inbox rows.
+  case fresh
+  /// From the saved token. Without one it starts as `restart` does.
+  case resume
+  /// From the first page, for an app that may hold records of this zone.
+  case restart
+}
+
 struct InboxRow: Sendable {
   var id: Int64
   var kind: String
@@ -67,6 +78,10 @@ struct InboxRow: Sendable {
 actor Store {
   private var db: OpaquePointer?
   let url: URL
+  /// The zones with a refetch running, and the names of the records that were
+  /// deleted there since it began. In memory only: a page that is asked for
+  /// after a relaunch no longer holds those records.
+  private var refetchDeletes: [ZoneKey: Set<String>] = [:]
 
   static func url(for containerId: String) throws -> URL {
     let base = try FileManager.default.url(
@@ -348,6 +363,7 @@ actor Store {
   }
 
   func setKnown(_ key: RecordKey, _ record: KnownRecord) throws {
+    refetchDeletes[key.zoneKey]?.remove(key.name)
     try run(
       """
       INSERT INTO system_fields (scope, zone_owner, zone, record_name, record_type, data, fields_json, ft_json)
@@ -362,7 +378,10 @@ actor Store {
       ])
   }
 
+  /// The record is gone from the server. A refetch that runs in its zone does
+  /// not bring it back from an older page.
   func clearKnown(_ key: RecordKey) throws {
+    refetchDeletes[key.zoneKey]?.insert(key.name)
     try run(
       "DELETE FROM system_fields WHERE scope = ? AND zone_owner = ? AND zone = ? AND record_name = ?",
       keyValues(key))
@@ -423,10 +442,132 @@ actor Store {
     }
   }
 
-  /// Deletes every inbox row about one zone. `refetchZone` does this before
-  /// it delivers the zone again, so no event is delivered twice.
+  /// Deletes every inbox row about one zone.
   func clearInbox(_ zone: ZoneKey) throws {
     try run("DELETE FROM inbox WHERE \(Store.inboxZoneClause)", zoneValues(zone))
+  }
+
+  // MARK: fetched records
+
+  /// Writes the records of a normal fetch to the store and the inbox, in one
+  /// transaction. Returns whether it wrote an inbox row.
+  func ingest(_ records: [CKRecord], scope: Scope, userId: String?) throws -> Bool {
+    var wrote = false
+    try transaction { wrote = try write(records, scope: scope, userId: userId, deleted: nil) }
+    return wrote
+  }
+
+  /// Runs inside a transaction. `deleted` is set for a refetch only. The
+  /// engine can fetch the same zone at the same time, so a refetched page can
+  /// be older than what the store holds.
+  private func write(
+    _ records: [CKRecord], scope: Scope, userId: String?, deleted: Set<String>?
+  ) throws -> Bool {
+    let types = try recordTypes()
+    var wrote = false
+    for fetched in records {
+      /* The zone's CKShare, and any type the app did not declare, stay out. */
+      guard let config = types[fetched.recordType] else { continue }
+      let key = RecordCodec.key(for: fetched.recordID, scope: scope)
+      var record = fetched
+      var (fields, times) = FieldCodec.read(record, config: config)
+      let pending = try outbox(key)
+      if let deleted {
+        if deleted.contains(key.name) { continue }
+        /* The app deleted it and the delete is not sent yet. In a shared zone
+           the delete can be refused, and then a refetch is the way back. */
+        if pending?.op == .delete, scope == .private { continue }
+        /* The store has a newer version. Deliver that one: the app may not
+           have it, when this device sent it. */
+        if let known = try known(key), let newer = known.systemFields.flatMap(RecordCodec.unarchive),
+          let knownDate = newer.modificationDate, let pageDate = record.modificationDate, knownDate > pageDate
+        {
+          record = newer
+          fields = known.fields
+          times = known.times
+        }
+      }
+      /* A local edit waits for this record: merge it now, by the policy, so
+         the app and the next send agree. */
+      if let pending, pending.op == .save {
+        let result = ConflictPolicy.resolve(
+          server: fields, serverTimes: times, client: pending.fields, clientTimes: pending.times,
+          policy: config.policy)
+        fields = result.fields
+        times = result.times
+        let merged = OutboxRow(key: key, recordType: record.recordType, fields: fields, times: times, op: .save)
+        try replaceOutbox(pending, with: result.winner == .server ? nil : merged)
+      }
+      try setKnown(
+        key,
+        KnownRecord(recordType: record.recordType, systemFields: RecordCodec.archive(record), fields: fields, times: times))
+      try appendInbox(
+        kind: "upsert",
+        payloadJson: RecordCodec.upsertPayload(
+          key: key, recordType: record.recordType, fields: fields, record: record, userId: userId))
+      wrote = true
+    }
+    return wrote
+  }
+
+  // MARK: refetch
+
+  /// The meta key of a zone's refetch token. The zone name is last, because
+  /// it is the only part that can hold a `:`.
+  private static func refetchTokenKey(_ zone: ZoneKey) -> String {
+    "refetchToken:\(zone.scope.rawValue):\(zone.owner):\(zone.zone)"
+  }
+
+  func refetchToken(_ zone: ZoneKey) throws -> Data? {
+    try meta(Store.refetchTokenKey(zone)).flatMap { Data(base64Encoded: $0) }
+  }
+
+  func clearRefetchToken(_ zone: ZoneKey) throws {
+    try run("DELETE FROM meta WHERE key = ?", [.text(Store.refetchTokenKey(zone))])
+  }
+
+  /// Starts a refetch and returns the token to continue from, if any. One
+  /// zone has one refetch at a time: `RefetchQueue` sees to that.
+  func startRefetch(_ zone: ZoneKey, _ start: RefetchStart) throws -> Data? {
+    let token = start == .resume ? try refetchToken(zone) : nil
+    if token == nil {
+      try transaction {
+        try clearRefetchToken(zone)
+        if start == .fresh {
+          try clearInbox(zone)
+        } else {
+          /* The app may hold records of earlier pages. The pages bring every
+             `upsert` again, but not a `delete`, so those rows stay. */
+          try run("DELETE FROM inbox WHERE kind = 'upsert' AND \(Store.inboxZoneClause)", zoneValues(zone))
+        }
+      }
+    }
+    refetchDeletes[zone] = []
+    return token
+  }
+
+  /// Writes one page and the token after it, in one transaction, so a kill
+  /// never keeps a token without its rows. `nextToken` is `nil` for the last
+  /// page, which deletes the saved token. Returns whether it wrote an inbox
+  /// row, or `nil` and writes nothing when `clearZone` ended this refetch.
+  func saveRefetchPage(
+    _ zone: ZoneKey, records: [CKRecord], userId: String?, nextToken: Data?
+  ) throws -> Bool? {
+    guard let deleted = refetchDeletes[zone] else { return nil }
+    var wrote = false
+    try transaction {
+      wrote = try write(records, scope: zone.scope, userId: userId, deleted: deleted)
+      if let nextToken {
+        try setMeta(Store.refetchTokenKey(zone), nextToken.base64EncodedString())
+      } else {
+        try clearRefetchToken(zone)
+      }
+    }
+    return wrote
+  }
+
+  func endRefetch(_ zone: ZoneKey) {
+    refetchDeletes[zone] = nil
   }
 
   // MARK: zones
@@ -464,10 +605,13 @@ actor Store {
     }
   }
 
-  /// Deletes every row of one zone: outbox, system fields, and the zone row.
+  /// Deletes every row of one zone: outbox, system fields, the refetch token
+  /// and the zone row. A refetch that runs there writes nothing more.
   func clearZone(_ zone: ZoneKey, keepZoneRow: Bool = false) throws {
     let values: [Value] = [.text(zone.scope.rawValue), .text(zone.owner), .text(zone.zone)]
+    refetchDeletes[zone] = nil
     try transaction {
+      try clearRefetchToken(zone)
       try run("DELETE FROM outbox WHERE scope = ? AND zone_owner = ? AND zone = ?", values)
       try run("DELETE FROM system_fields WHERE scope = ? AND zone_owner = ? AND zone = ?", values)
       if !keepZoneRow {

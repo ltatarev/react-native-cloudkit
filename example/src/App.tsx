@@ -277,6 +277,13 @@ export default function App() {
               refetchZone(zone).catch(report);
             }}
           />
+          <Button
+            disabled={!ready}
+            title="Resume refetch"
+            onPress={() => {
+              refetchZone(zone, { resume: true }).catch(report);
+            }}
+          />
         </View>
 
         <View style={styles.row}>

@@ -1,7 +1,8 @@
 import CloudKit
 import Foundation
+import SQLite3
 
-// Pure Swift tests for `ios/Core`. Run with `yarn test:swift`. The files are
+// Swift tests for `ios/Core`, the store and the refetch paging. Run with `yarn test:swift`. The files are
 // compiled for macOS with the system toolchain, so no simulator is needed.
 
 var failures = 0
@@ -245,6 +246,242 @@ do {
 } catch {
   failures += 1
   print("✗ store threw \(error)")
+}
+
+// MARK: refetch
+
+/// The server's answer to one page request.
+final class FakePages {
+  var asked: [Data?] = []
+  var rowEvents = 0
+  var answer: (Int, Data?) async throws -> ZoneRefetch.Page = { _, _ in throw CKError(.internalError) }
+
+  func refetch(_ store: Store, _ zone: ZoneKey) -> ZoneRefetch {
+    ZoneRefetch(
+      store: store, zone: zone,
+      fetch: { token in
+        self.asked.append(token)
+        return try await self.answer(self.asked.count, token)
+      },
+      onRows: { self.rowEvents += 1 })
+  }
+}
+
+func note(_ name: String, _ title: String, zone: ZoneKey, modified: Double? = nil) -> CKRecord {
+  let record = CKRecord(
+    recordType: "Note", recordID: CKRecord.ID(recordName: name, zoneID: RecordCodec.zoneID(for: zone)))
+  record["title"] = title
+  /* Only the server sets this date. The setter is private, and for tests only. */
+  if let modified {
+    record.perform(NSSelectorFromString("setModificationDate:"), with: Date(timeIntervalSince1970: modified))
+  }
+  return record
+}
+
+func page(_ records: [CKRecord], _ token: UInt8, more: Bool) -> ZoneRefetch.Page {
+  ZoneRefetch.Page(records: records, userId: "_me", token: Data([token]), moreComing: more)
+}
+
+/// `kind name title` of each inbox row.
+func inboxRows(_ store: Store) async throws -> [String] {
+  try await store.drainInbox(limit: 100).map { row in
+    let payload = try JSONSerialization.jsonObject(with: Data(row.payloadJson.utf8)) as? [String: Any]
+    let title = (payload?["fields"] as? [String: Any])?["title"] as? String
+    return [row.kind, payload?["recordName"] as? String, title].compactMap { $0 }.joined(separator: " ")
+  }
+}
+
+func errorCode(_ body: () async throws -> Void) async -> CKError.Code? {
+  do {
+    try await body()
+    return nil
+  } catch {
+    return (error as? CKError)?.code
+  }
+}
+
+do {
+  let url = FileManager.default.temporaryDirectory.appendingPathComponent("rnck-test-\(UUID().uuidString).sqlite")
+  let store = try Store(url: url)
+  try await store.setRecordTypes(["Note": RecordTypeConfig(fields: ["title": .string])])
+  let zone = ZoneKey(scope: .private, owner: "", zone: "notes")
+  func key(_ name: String) -> RecordKey { RecordKey(scope: .private, owner: "", zone: "notes", name: name) }
+  let deleteRow = RecordCodec.refPayload(key("gone"))
+
+  // An interrupted fetch, then a resume.
+  try await store.appendInbox(kind: "upsert", payloadJson: RecordCodec.refPayload(key("old")))
+  let first = FakePages()
+  first.answer = { call, _ in
+    if call == 3 { throw CKError(.networkFailure) }
+    return page(call == 1 ? [note("a", "1", zone: zone)] : [], UInt8(call), more: true)
+  }
+  let failed = await errorCode { try await first.refetch(store, zone).run(resume: false) }
+  var token = try await store.refetchToken(zone)
+  var rows = try await inboxRows(store)
+  check(failed == .networkFailure, "a fetch error is thrown")
+  check(first.asked == [nil, Data([1]), Data([2])], "each page continues from the one before")
+  check(token == Data([2]), "the token of the last saved page stays")
+  check(rows == ["upsert a 1"], "a fresh start clears old rows, and a saved page is in the inbox")
+  check(first.rowEvents == 1, "only a page that wrote rows emits")
+
+  let second = FakePages()
+  second.answer = { _, _ in page([note("b", "1", zone: zone)], 3, more: false) }
+  try await second.refetch(store, zone).run(resume: true)
+  token = try await store.refetchToken(zone)
+  rows = try await inboxRows(store)
+  check(second.asked == [Data([2])], "a resume asks from the saved token")
+  check(rows == ["upsert a 1", "upsert b 1"], "a resume keeps the inbox")
+  check(token == nil, "a finished refetch drops the token")
+
+  // A token and its rows commit together.
+  _ = try await store.startRefetch(zone, .fresh)
+  _ = try await store.saveRefetchPage(zone, records: [note("a", "1", zone: zone)], userId: nil, nextToken: Data([1]))
+  var raw: OpaquePointer?
+  sqlite3_open(url.path, &raw)
+  sqlite3_exec(
+    raw, "CREATE TRIGGER no_token BEFORE INSERT ON meta BEGIN SELECT RAISE(ABORT, 'no'); END", nil, nil, nil)
+  var threw = false
+  do {
+    _ = try await store.saveRefetchPage(zone, records: [note("c", "1", zone: zone)], userId: nil, nextToken: Data([2]))
+  } catch { threw = true }
+  sqlite3_exec(raw, "DROP TRIGGER no_token", nil, nil, nil)
+  sqlite3_close(raw)
+  token = try await store.refetchToken(zone)
+  rows = try await inboxRows(store)
+  let knownC = try await store.known(key("c"))
+  check(threw && rows == ["upsert a 1"] && knownC == nil, "rows are rolled back when the token is not saved")
+  check(token == Data([1]), "the token of the page before stays")
+
+  // A fresh start and clearZone.
+  let sharedZone = ZoneKey(scope: .shared, owner: "_u1", zone: "notes")
+  _ = try await store.startRefetch(sharedZone, .fresh)
+  _ = try await store.saveRefetchPage(sharedZone, records: [], userId: nil, nextToken: Data([9]))
+  let none = try await store.startRefetch(zone, .fresh)
+  token = try await store.refetchToken(zone)
+  rows = try await inboxRows(store)
+  check(none == nil && token == nil && rows.isEmpty, "a fresh start clears the token and the rows")
+  _ = try await store.saveRefetchPage(zone, records: [], userId: nil, nextToken: Data([1]))
+  try await store.clearZone(zone, keepZoneRow: true)
+  token = try await store.refetchToken(zone)
+  let sharedToken = try await store.refetchToken(sharedZone)
+  check(token == nil && sharedToken == Data([9]), "clearZone drops the token of that zone only")
+  let late = try await store.saveRefetchPage(
+    zone, records: [note("a", "1", zone: zone)], userId: nil, nextToken: Data([2]))
+  token = try await store.refetchToken(zone)
+  rows = try await inboxRows(store)
+  check(late == nil && token == nil && rows.isEmpty, "a page that arrives after clearZone writes nothing")
+
+  // An expired token.
+  _ = try await store.startRefetch(zone, .fresh)
+  _ = try await store.saveRefetchPage(zone, records: [note("a", "1", zone: zone)], userId: nil, nextToken: Data([1]))
+  try await store.appendInbox(kind: "delete", payloadJson: deleteRow)
+  let expired = FakePages()
+  expired.answer = { _, token in
+    if token != nil { throw CKError(.changeTokenExpired) }
+    return page([note("a", "2", zone: zone)], 5, more: false)
+  }
+  try await expired.refetch(store, zone).run(resume: true)
+  rows = try await inboxRows(store)
+  check(expired.asked == [Data([1]), nil], "an expired token starts again from zero")
+  check(rows == ["delete gone", "upsert a 2"], "the restart drops old upserts and keeps a delete")
+  let always = FakePages()
+  always.answer = { _, _ in throw CKError(.changeTokenExpired) }
+  let expiredTwice = await errorCode { try await always.refetch(store, zone).run(resume: true) }
+  check(expiredTwice == .changeTokenExpired && always.asked.count == 2, "the restart happens once")
+
+  // A missing zone.
+  _ = try await store.startRefetch(zone, .fresh)
+  _ = try await store.saveRefetchPage(zone, records: [], userId: nil, nextToken: Data([1]))
+  let missing = FakePages()
+  missing.answer = { _, _ in throw CKError(.zoneNotFound) }
+  let notFound = await errorCode { try await missing.refetch(store, zone).run(resume: true) }
+  token = try await store.refetchToken(zone)
+  check(notFound == .zoneNotFound && token == nil, "a missing zone drops the token")
+
+  // The engine fetches the same zone while a page is on its way.
+  let race = FakePages()
+  race.answer = { _, _ in
+    _ = try await store.ingest([note("gone", "1", zone: zone, modified: 10)], scope: .private, userId: nil)
+    try await store.clearKnown(key("gone"))
+    try await store.appendInbox(kind: "delete", payloadJson: deleteRow)
+    _ = try await store.ingest([note("newer", "2", zone: zone, modified: 20)], scope: .private, userId: nil)
+    try await store.enqueue(OutboxRow(key: key("mine"), recordType: "Note", fields: [:], times: [:], op: .delete))
+    return page(
+      [
+        note("gone", "1", zone: zone, modified: 10), note("newer", "1", zone: zone, modified: 10),
+        note("mine", "1", zone: zone, modified: 10),
+      ], 1, more: false)
+  }
+  try await race.refetch(store, zone).run(resume: false)
+  rows = try await inboxRows(store)
+  let knownGone = try await store.known(key("gone"))
+  let knownNewer = try await store.known(key("newer"))
+  check(rows.last == "upsert newer 2" && rows.filter { $0.hasSuffix("gone") } == ["delete gone"],
+    "an older page does not bring back a deleted record")
+  check(knownGone == nil, "a deleted record stays unknown")
+  check(!rows.contains { $0.contains("mine") }, "a record with a delete in the outbox stays deleted")
+  check(knownNewer?.fields["title"] == .string("2") && !rows.contains("upsert newer 1"), "an older page does not undo a newer change")
+
+  // A pending edit is merged in the page's transaction.
+  try await store.enqueue(
+    OutboxRow(key: key("edit"), recordType: "Note", fields: ["title": .string("local")], times: ["title": 9], op: .save))
+  let merge = FakePages()
+  merge.answer = { _, _ in page([note("edit", "server", zone: zone)], 1, more: false) }
+  try await merge.refetch(store, zone).run(resume: false)
+  rows = try await inboxRows(store)
+  let edit = try await store.outbox(key("edit"))
+  check(rows == ["upsert edit local"] && edit?.fields["title"] == .string("local"), "a newer local edit survives a page")
+
+  _ = try await store.startRefetch(zone, .fresh)
+  _ = try await store.saveRefetchPage(zone, records: [], userId: nil, nextToken: Data([1]))
+  await store.destroy()
+  let closed = try? await store.saveRefetchPage(zone, records: [], userId: nil, nextToken: Data([2]))
+  let reopened = try Store(url: url)
+  token = try await reopened.refetchToken(zone)
+  check(closed == nil && token == nil, "an account change drops the token, and a late page cannot write")
+  await reopened.destroy()
+} catch {
+  failures += 1
+  print("✗ refetch threw \(error)")
+}
+
+// MARK: RefetchQueue
+
+do {
+  actor Runs {
+    var active = 0
+    var most = 0
+    var count = 0
+    func begin() { active += 1; count += 1; most = max(most, active) }
+    func end() { active -= 1 }
+  }
+  let runs = Runs()
+  let queue = RefetchQueue()
+  let zone = ZoneKey(scope: .private, owner: "", zone: "notes")
+  func start(resume: Bool) -> Task<Void, Error> {
+    Task {
+      try await queue.run(zone, resume: resume) {
+        await runs.begin()
+        try await Task.sleep(nanoseconds: 200_000_000)
+        await runs.end()
+      }
+    }
+  }
+  var calls = [start(resume: false)]
+  while await runs.count == 0 { await Task.yield() }
+  calls.append(start(resume: true))
+  try await Task.sleep(nanoseconds: 50_000_000)
+  calls += [start(resume: false), start(resume: false)]
+  for call in calls { try await call.value }
+  let (most, count) = await (runs.most, runs.count)
+  check(most == 1, "one zone has one refetch at a time")
+  check(count == 2, "a resume joins, and waiting fresh calls share one run")
+  try await start(resume: true).value
+  let after = await runs.count
+  check(after == 3, "a call after the end runs again")
+} catch {
+  failures += 1
+  print("✗ refetch queue threw \(error)")
 }
 
 print("\(passes) passed, \(failures) failed")
