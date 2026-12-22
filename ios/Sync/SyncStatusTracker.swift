@@ -1,25 +1,53 @@
 import Foundation
 import Network
 
+/// The two directions of sync. An error in one says nothing about the other:
+/// a fetch still works while the iCloud storage is full.
+enum SyncPass: Hashable, Sendable {
+  case fetch, send
+}
+
 /// Turns engine activity and errors into the `syncStatus` event:
 /// `syncing`, `idle` with a last-synced time, or `waiting` with a reason.
 ///
 /// Sync state never rejects a write. The write waits in the outbox, and this
 /// says why. A path monitor reports `offline` at once and clears it when the
 /// network comes back.
+///
+/// Each scope and direction keeps its own `waiting` state. The next pass of
+/// the same scope and direction that ends without an error clears it.
 final class SyncStatusTracker: @unchecked Sendable {
+  private struct Slot: Hashable {
+    var scope: Scope
+    var pass: SyncPass
+  }
+
+  private struct Entry {
+    var state: Waiting
+    /// Tells a throttle timer if its own state is still the current one.
+    var id: Int
+  }
+
+  /// Which reason shows when more than one slot waits, most important first.
+  private static let priority: [WaitingReason] = [.noAccount, .quotaExceeded, .other, .offline, .throttled]
+
   private let lock = NSLock()
   private let events: EventHub
-  private var active: [Scope: Int] = [:]
-  private var waiting: Waiting?
+  private var active: [Slot: Int] = [:]
+  private var failed: Set<Slot> = []
+  private var waiting: [Slot: Entry] = [:]
+  private var nextId = 0
+  private var signedOut = false
   private var offline = false
   private var lastSyncedAt: Double?
   private var lastPayload: String?
   private let monitor = NWPathMonitor()
   var onOnline: (() -> Void)?
 
-  init(events: EventHub) {
+  /// The tests pass `monitorsNetwork: false` and call `setOffline` themselves.
+  init(events: EventHub, monitorsNetwork: Bool = true) {
     self.events = events
+    guard monitorsNetwork else { return }
     monitor.pathUpdateHandler = { [weak self] path in
       self?.setOffline(path.status != .satisfied)
     }
@@ -40,52 +68,89 @@ final class SyncStatusTracker: @unchecked Sendable {
     return lastSyncedAt
   }
 
-  func begin(_ scope: Scope) {
+  func begin(_ scope: Scope, _ pass: SyncPass) {
+    let slot = Slot(scope: scope, pass: pass)
     lock.lock()
-    active[scope, default: 0] += 1
+    /* A refetch can overlap a fetch of the engine. They count as one pass. */
+    if active[slot, default: 0] == 0 { failed.remove(slot) }
+    active[slot, default: 0] += 1
     lock.unlock()
     publish()
   }
 
   /// The end of a fetch or a send. A `waiting` state that an error set in
-  /// this pass stays; a pass that ends without one clears it.
-  func end(_ scope: Scope, failed: Bool = false) {
+  /// this pass stays; a pass that ends without one clears it. A pass that ends
+  /// offline proves nothing, so it clears nothing.
+  func end(_ scope: Scope, _ pass: SyncPass) {
+    let slot = Slot(scope: scope, pass: pass)
     lock.lock()
-    active[scope] = max(0, (active[scope] ?? 0) - 1)
-    if active.values.allSatisfy({ $0 == 0 }) && !failed {
-      if waiting == nil { lastSyncedAt = Date().timeIntervalSince1970 * 1000 }
+    active[slot] = max(0, (active[slot] ?? 0) - 1)
+    if !offline {
+      if active[slot] == 0, !failed.contains(slot) { waiting[slot] = nil }
+      if active.values.allSatisfy({ $0 == 0 }), waiting.isEmpty, !signedOut {
+        lastSyncedAt = Date().timeIntervalSince1970 * 1000
+      }
     }
     lock.unlock()
     publish()
   }
 
-  func wait(_ state: Waiting) {
+  func wait(_ state: Waiting, _ scope: Scope, _ pass: SyncPass) {
+    let slot = Slot(scope: scope, pass: pass)
     lock.lock()
-    waiting = state
+    nextId += 1
+    let id = nextId
+    waiting[slot] = Entry(state: state, id: id)
+    failed.insert(slot)
     lock.unlock()
     publish()
     if state.reason == .throttled, let seconds = state.retryAfter {
-      /* The engine retries by itself. The state clears after the wait. */
-      DispatchQueue.global().asyncAfter(deadline: .now() + seconds) { [weak self] in self?.clearWaiting() }
+      /* The engine retries by itself. The state clears after the wait, unless
+         a newer error replaced it. */
+      DispatchQueue.global().asyncAfter(deadline: .now() + seconds) { [weak self] in
+        self?.clear(slot, id: id)
+      }
     }
   }
 
-  func clearWaiting() {
+  private func clear(_ slot: Slot, id: Int) {
     lock.lock()
-    waiting = nil
+    if waiting[slot]?.id == id { waiting[slot] = nil }
     lock.unlock()
     publish()
   }
 
-  private func setOffline(_ value: Bool) {
+  /// The account changed, so the errors of the old one say nothing now. Only
+  /// an account event ends the signed-out state: a pass does not.
+  func accountChanged(signedOut: Bool) {
+    lock.lock()
+    self.signedOut = signedOut
+    waiting = [:]
+    lock.unlock()
+    publish()
+  }
+
+  func setOffline(_ value: Bool) {
     lock.lock()
     let changed = offline != value
     offline = value
-    if !value, waiting?.reason == .offline { waiting = nil }
+    if !value { waiting = waiting.filter { $0.value.state.reason != .offline } }
     lock.unlock()
     guard changed else { return }
     publish()
     if !value { onOnline?() }
+  }
+
+  /// Call with the lock held.
+  private func currentWaiting() -> Waiting? {
+    if offline { return Waiting(reason: .offline) }
+    if signedOut { return Waiting(reason: .noAccount) }
+    for reason in Self.priority {
+      let states = waiting.values.map(\.state).filter { $0.reason == reason }
+      /* The longest wait, so the result does not depend on dictionary order. */
+      if let state = states.max(by: { ($0.retryAfter ?? 0) < ($1.retryAfter ?? 0) }) { return state }
+    }
+    return nil
   }
 
   /// The current state as the event payload.
@@ -93,9 +158,7 @@ final class SyncStatusTracker: @unchecked Sendable {
     lock.lock()
     defer { lock.unlock() }
     var object: [String: JSONValue]
-    if offline {
-      object = ["state": .string("waiting"), "reason": .string(WaitingReason.offline.rawValue)]
-    } else if let waiting {
+    if let waiting = currentWaiting() {
       object = ["state": .string("waiting"), "reason": .string(waiting.reason.rawValue)]
       if let retry = waiting.retryAfter { object["retryAfter"] = .number(retry) }
     } else if active.values.contains(where: { $0 > 0 }) {

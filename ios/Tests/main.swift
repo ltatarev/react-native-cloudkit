@@ -2,7 +2,7 @@ import CloudKit
 import Foundation
 import SQLite3
 
-// Swift tests for `ios/Core`, the store and the refetch paging. Run with `yarn test:swift`. The files are
+// Swift tests for `ios/Core`, the store, the sync status and the refetch paging. Run with `yarn test:swift`. The files are
 // compiled for macOS with the system toolchain, so no simulator is needed.
 
 var failures = 0
@@ -15,6 +15,73 @@ func check(_ condition: @autoclosure () -> Bool, _ name: String, line: Int = #li
     failures += 1
     print("✗ \(name) (line \(line))")
   }
+}
+
+// MARK: SyncStatusTracker
+
+do {
+  func tracker() -> SyncStatusTracker { SyncStatusTracker(events: EventHub(), monitorsNetwork: false) }
+  func shows(_ tracker: SyncStatusTracker, _ text: String) -> Bool { tracker.payload().contains("\"\(text)\"") }
+  func run(_ tracker: SyncStatusTracker, _ scope: Scope, _ pass: SyncPass, error: Waiting? = nil) {
+    tracker.begin(scope, pass)
+    if let error { tracker.wait(error, scope, pass) }
+    tracker.end(scope, pass)
+  }
+
+  let quota = tracker()
+  run(quota, .private, .send, error: Waiting(reason: .quotaExceeded))
+  check(shows(quota, "quotaExceeded"), "a quota error stays after its own pass")
+  check(quota.lastSynced == nil, "a failed pass is not a sync")
+  run(quota, .private, .fetch)
+  check(shows(quota, "quotaExceeded"), "a fetch does not clear a quota error")
+  run(quota, .shared, .send)
+  check(shows(quota, "quotaExceeded"), "a send in the other scope does not clear a quota error")
+  quota.setOffline(true)
+  run(quota, .private, .send)
+  quota.setOffline(false)
+  check(shows(quota, "quotaExceeded"), "a send that ends offline does not clear a quota error")
+  run(quota, .private, .send, error: Waiting(reason: .quotaExceeded))
+  check(shows(quota, "quotaExceeded"), "a second quota error stays")
+  run(quota, .private, .send)
+  check(shows(quota, "idle") && quota.lastSynced != nil, "a send that works clears a quota error")
+
+  for reason in [WaitingReason.other, .noAccount, .offline, .throttled] {
+    let status = tracker()
+    /* `syncNow` reports its error after the pass ended. */
+    run(status, .private, .fetch)
+    status.wait(Waiting(reason: reason), .private, .fetch)
+    check(shows(status, reason.rawValue), "\(reason) shows")
+    run(status, .private, .fetch)
+    check(shows(status, "idle"), "a fetch that works clears \(reason)")
+  }
+
+  let overlap = tracker()
+  overlap.begin(.private, .fetch)
+  overlap.begin(.private, .fetch)
+  overlap.wait(Waiting(reason: .other), .private, .fetch)
+  overlap.end(.private, .fetch)
+  overlap.end(.private, .fetch)
+  check(shows(overlap, "other"), "an error in one of two overlapping fetches stays")
+
+  let account = tracker()
+  account.accountChanged(signedOut: true)
+  run(account, .private, .send)
+  check(shows(account, "noAccount") && account.lastSynced == nil, "a pass does not end the signed-out state")
+  account.accountChanged(signedOut: false)
+  check(shows(account, "idle"), "a sign-in ends the signed-out state")
+  account.wait(Waiting(reason: .quotaExceeded), .private, .send)
+  account.accountChanged(signedOut: false)
+  check(shows(account, "idle"), "an account switch clears the old account's error")
+
+  let timer = tracker()
+  timer.wait(Waiting(reason: .throttled, retryAfter: 0.1), .private, .send)
+  timer.wait(Waiting(reason: .quotaExceeded), .private, .send)
+  let throttled = tracker()
+  throttled.wait(Waiting(reason: .throttled, retryAfter: 0.1), .private, .send)
+  check(shows(throttled, "throttled"), "throttled shows until its timer ends")
+  try await Task.sleep(nanoseconds: 500_000_000)
+  check(shows(timer, "quotaExceeded"), "an old throttle timer does not clear a newer error")
+  check(shows(throttled, "idle"), "a throttle timer clears its own state")
 }
 
 // MARK: ConflictPolicy

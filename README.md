@@ -298,6 +298,10 @@ A participant's name is `null` when the person is not discoverable.
 
 A waiting state never rejects a write. The write waits in the outbox.
 
+A waiting state ends when the same kind of sync works again. `quotaExceeded`
+ends after a send without an error, not after a fetch, because a fetch still
+works while the storage is full.
+
 States that are hard to trigger on purpose:
 
 - `quotaExceeded` needs an account with full iCloud storage. Untested until

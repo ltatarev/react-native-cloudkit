@@ -171,7 +171,7 @@ final class CloudKitRuntime: @unchecked Sendable {
 
     await MainActor.run { UIApplication.shared.registerForRemoteNotifications() }
     if await accountStatus() == "noAccount" {
-      status.wait(Waiting(reason: .noAccount))
+      status.accountChanged(signedOut: true)
     }
     status.publish()
     log.info("Configured \(containerId, privacy: .public)")
@@ -251,19 +251,20 @@ final class CloudKitRuntime: @unchecked Sendable {
   func accountSignedIn(userId: String) async {
     if let store = locked({ _store }) { await rememberUserId(userId, in: store) }
     await requeueOutbox()
-    status.clearWaiting()
+    status.accountChanged(signedOut: false)
     events.emit("accountChanged", JSONCoding.encode(["kind": JSONValue.string("signIn"), "userId": .string(userId)]))
   }
 
   func accountSignedOut() async {
     await resetStore()
-    status.wait(Waiting(reason: .noAccount))
+    status.accountChanged(signedOut: true)
     events.emit("accountChanged", JSONCoding.encode(["kind": JSONValue.string("signOut")]))
   }
 
   func accountSwitched(userId: String) async {
     await resetStore()
     if let store = locked({ _store }) { await rememberUserId(userId, in: store) }
+    status.accountChanged(signedOut: false)
     events.emit(
       "accountChanged", JSONCoding.encode(["kind": JSONValue.string("switchAccounts"), "userId": .string(userId)]))
   }
@@ -391,11 +392,13 @@ final class CloudKitRuntime: @unchecked Sendable {
   func syncNow() async throws {
     for scope in [Scope.private, .shared] {
       let engine = try host(scope).engine!
+      var pass = SyncPass.send
       do {
         try await engine.sendChanges()
+        pass = .fetch
         try await engine.fetchChanges()
       } catch {
-        if let waiting = ErrorMap.waiting(for: error) { status.wait(waiting) }
+        if let waiting = ErrorMap.waiting(for: error) { status.wait(waiting, scope, pass) }
       }
     }
     await persistLastSynced()
@@ -425,8 +428,8 @@ final class CloudKitRuntime: @unchecked Sendable {
     let container = try container()
     let database = zone.scope == .private ? container.privateCloudDatabase : container.sharedCloudDatabase
     let zoneID = RecordCodec.zoneID(for: zone)
-    status.begin(zone.scope)
-    defer { status.end(zone.scope) }
+    status.begin(zone.scope, .fetch)
+    defer { status.end(zone.scope, .fetch) }
     let refetch = ZoneRefetch(
       store: store, zone: zone,
       fetch: { [self] saved in
@@ -443,7 +446,7 @@ final class CloudKitRuntime: @unchecked Sendable {
     } catch let error as CKError where error.code == .zoneNotFound {
       return
     } catch {
-      if let waiting = ErrorMap.waiting(for: error) { status.wait(waiting) }
+      if let waiting = ErrorMap.waiting(for: error) { status.wait(waiting, zone.scope, .fetch) }
       throw error
     }
   }

@@ -65,12 +65,19 @@ final class SyncEngineHost: CKSyncEngineDelegate, @unchecked Sendable {
         for failure in sent.failedZoneSaves {
           report(failure.error)
         }
-      case .willFetchChanges, .willSendChanges:
-        runtime.status.begin(scope)
-      case .didFetchChanges, .didSendChanges:
-        runtime.status.end(scope)
+      case .willFetchChanges:
+        runtime.status.begin(scope, .fetch)
+      case .willSendChanges:
+        runtime.status.begin(scope, .send)
+      case .didFetchChanges:
+        runtime.status.end(scope, .fetch)
         await runtime.persistLastSynced()
-      case .willFetchRecordZoneChanges, .didFetchRecordZoneChanges:
+      case .didSendChanges:
+        runtime.status.end(scope, .send)
+        await runtime.persistLastSynced()
+      case .didFetchRecordZoneChanges(let fetched):
+        if let error = fetched.error { report(error, .fetch) }
+      case .willFetchRecordZoneChanges:
         break
       @unknown default:
         break
@@ -361,9 +368,9 @@ final class SyncEngineHost: CKSyncEngineDelegate, @unchecked Sendable {
     if wroteInbox { runtime.events.emit("inboxChanged") }
   }
 
-  private func report(_ error: Error) {
+  private func report(_ error: Error, _ pass: SyncPass = .send) {
     if let waiting = ErrorMap.waiting(for: error) {
-      runtime.status.wait(waiting)
+      runtime.status.wait(waiting, scope, pass)
     }
     let code = (error as? CKError)?.code.rawValue ?? -1
     log.error("CloudKit error \(code, privacy: .public) in \(self.scope.rawValue, privacy: .public)")
