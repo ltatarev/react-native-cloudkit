@@ -78,6 +78,18 @@ do {
   check(ErrorMap.waiting(for: CKError(.permissionFailure)) == nil, "a permission failure does not stop sync")
 }
 
+// MARK: RNCKError
+
+do {
+  // Nitro sends `String(describing:)` to JS, and `toCloudKitError` reads the code from it.
+  let error: Error = RNCKError(.recordTooLarge, "Record n1 is over 1 MB.")
+  let text = "[RNCK:recordTooLarge] Record n1 is over 1 MB."
+  check(String(describing: error) == text, "the text for JS starts with the code")
+  check(error.localizedDescription == text, "localizedDescription has the same text")
+  let wrapped: Error = RNCKError.wrap(CKError(.notAuthenticated))
+  check(String(describing: wrapped).hasPrefix("[RNCK:cloudKit] CKErrorDomain 9:"), "a wrapped CloudKit error keeps its code")
+}
+
 // MARK: Validation
 
 do {
