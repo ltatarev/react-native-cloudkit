@@ -1,5 +1,12 @@
 # Changelog
 
+## [1.2.1](https://github.com/ltatarev/react-native-cloudkit/compare/1.2.0...1.2.1) (2026-12-22)
+
+### Bug Fixes
+
+* clear a waiting sync status when sync works again ([7dd27d1](https://github.com/ltatarev/react-native-cloudkit/commit/7dd27d1e5e81f75b74b7753f1a90f321776e8d73))
+* send the error code to JS ([3f2814c](https://github.com/ltatarev/react-native-cloudkit/commit/3f2814ced9a2d7db7d3867c8aced3d4cc088aec0))
+
 ## [1.2.0](https://github.com/ltatarev/react-native-cloudkit/compare/1.1.1...1.2.0) (2026-12-18)
 
 ### Features
